@@ -147,7 +147,11 @@ class DatabaseHelper {
     if (qty <= 0 || cost < 0 || price < 0) throw Exception('ဝယ်ယူသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
     final db = await database;
     await db.transaction((txn) async {
-      final batchId = await txn.insert('batches', {'product_id': productId, 'buying_cost': cost, 'selling_price': price, 'qty': qty, 'expiry_date': expiry, 'supplier': supplier});
+      final cleanSupplier = supplier?.trim();
+      if (cleanSupplier != null && cleanSupplier.isNotEmpty) {
+        await txn.insert('suppliers', {'name': cleanSupplier}, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      final batchId = await txn.insert('batches', {'product_id': productId, 'buying_cost': cost, 'selling_price': price, 'qty': qty, 'expiry_date': expiry, 'supplier': cleanSupplier});
       final total = qty * cost;
       final purchaseId = await txn.insert('purchase_headers', {'supplier': supplier, 'created_at': DateTime.now().toIso8601String(), 'total': total});
       await txn.insert('purchase_items', {'purchase_id': purchaseId, 'product_id': productId, 'batch_id': batchId, 'qty': qty, 'cost': cost});
