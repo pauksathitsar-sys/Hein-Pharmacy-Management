@@ -11,11 +11,11 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 2,
+    _db = await openDatabase(path, version: 3,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
-        await db.execute('CREATE TABLE batches(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),buying_cost REAL,selling_price REAL,qty REAL NOT NULL DEFAULT 0,expiry_date TEXT,supplier TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        await db.execute('CREATE TABLE batches(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),buying_cost REAL,selling_price REAL,qty REAL NOT NULL DEFAULT 0,expiry_date TEXT,supplier TEXT,source_key TEXT UNIQUE,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         await _createOperationsTables(db);
         await db.execute('CREATE TABLE sales(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0,receipt_number TEXT UNIQUE,profit REAL NOT NULL DEFAULT 0)');
         await db.execute('CREATE TABLE sale_items(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,unit_price REAL NOT NULL,unit_cost REAL NOT NULL)');
@@ -32,6 +32,10 @@ class DatabaseHelper {
           await db.execute('CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY AUTOINCREMENT,purchase_id INTEGER NOT NULL REFERENCES purchase_headers(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,cost REAL NOT NULL)');
           await db.execute('CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category TEXT NOT NULL,amount REAL NOT NULL,description TEXT,created_at TEXT NOT NULL)');
           await db.execute('CREATE TABLE IF NOT EXISTS stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,batch_id INTEGER,kind TEXT NOT NULL,qty REAL NOT NULL,created_at TEXT NOT NULL)');
+        }
+        if (oldVersion < 3) {
+          await db.execute('ALTER TABLE batches ADD COLUMN source_key TEXT');
+          await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_source_key ON batches(source_key)');
         }
       });
     return _db!;
@@ -65,50 +69,58 @@ class DatabaseHelper {
 
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
     final db = await database;
-    var imported = 0;
+    var importedBatches = 0;
     await db.transaction((txn) async {
+      final legacyUsed = <int>{};
       for (final row in rows) {
         final name = (row['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
         final key = name.toLowerCase();
         final existing = await txn.query('products', where: 'name_key=?', whereArgs: [key], limit: 1);
-        int productId;
-        if (existing.isEmpty) {
-          productId = await txn.insert('products', {
-            'name': name,
-            'name_key': key,
-            'barcode': row['barcode'],
-            'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
-          });
-        } else {
-          productId = existing.first['id'] as int;
+        final productId = existing.isEmpty
+            ? await txn.insert('products', {
+                'name': name,
+                'name_key': key,
+                'barcode': row['barcode'],
+                'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
+              })
+            : existing.first['id'] as int;
+        if (existing.isNotEmpty) {
           await txn.update('products', {
             'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
           }, where: 'id=?', whereArgs: [productId]);
         }
 
-        final qty = ((row['qty'] as num?)?.toDouble() ?? 0).clamp(0, double.infinity);
-        final batches = await txn.query('batches', where: 'product_id=?', whereArgs: [productId]);
-        final onHand = batches.fold<double>(0, (sum, b) => sum + ((b['qty'] as num?)?.toDouble() ?? 0));
-        // Re-import may repair an earlier zero-stock import, but never overwrite real stock.
-        if (onHand <= 0) {
-          final values = {
-            'buying_cost': (row['cost'] as num?)?.toDouble(),
-            'selling_price': (row['price'] as num?)?.toDouble(),
-            'qty': qty,
-            'expiry_date': row['expiry'],
-            'supplier': row['supplier'],
-          };
-          if (batches.isEmpty) {
-            await txn.insert('batches', {'product_id': productId, ...values});
-          } else {
-            await txn.update('batches', values, where: 'id=?', whereArgs: [batches.first['id']]);
-          }
+        final sourceKey = (row['source_key'] ?? '').toString();
+        if (sourceKey.isEmpty) continue;
+        final alreadyImported = await txn.query('batches', where: 'source_key=?', whereArgs: [sourceKey], limit: 1);
+        if (alreadyImported.isNotEmpty) continue;
+
+        final batchValues = {
+          'product_id': productId,
+          'buying_cost': (row['cost'] as num?)?.toDouble(),
+          'selling_price': (row['price'] as num?)?.toDouble(),
+          'qty': ((row['qty'] as num?)?.toDouble() ?? 0).clamp(0, double.infinity),
+          'expiry_date': row['expiry'],
+          'supplier': row['supplier'],
+          'source_key': sourceKey,
+        };
+
+        // Reuse one legacy import batch per product, then preserve every additional
+        // source row as its own batch. Re-imports are idempotent via source_key.
+        final legacy = await txn.query('batches',
+            where: 'product_id=? AND source_key IS NULL', whereArgs: [productId], limit: 1);
+        if (legacy.isNotEmpty && !legacyUsed.contains(legacy.first['id'] as int)) {
+          final legacyId = legacy.first['id'] as int;
+          await txn.update('batches', batchValues, where: 'id=?', whereArgs: [legacyId]);
+          legacyUsed.add(legacyId);
+        } else {
+          await txn.insert('batches', batchValues);
         }
-        imported++;
+        importedBatches++;
       }
     });
-    return imported;
+    return importedBatches;
   }
 
   Future<int> addProduct({required String name, String? barcode, double minStock = 0}) async {
