@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'database/database_helper.dart';
+import 'screens/operations_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,13 +32,11 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   String t(String mm, String en) => english ? en : mm;
 
   void openMenu(String route) {
-    if (route == 'Medicines') {
-      setState(() => tab = 1);
-    } else if (route == 'Expiry') {
+    if (route == 'Expiry') {
       setState(() => tab = 2);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("$route ${t('လုပ်ဆောင်ချက်ကို မကြာမီ ထည့်သွင်းပေးပါမည်။', 'will be added soon.')}")));
+      return;
     }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => OperationsScreen(mode: route)));
   }
 
   @override
