@@ -65,32 +65,50 @@ class DatabaseHelper {
 
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
     final db = await database;
-    var added = 0;
+    var imported = 0;
     await db.transaction((txn) async {
       for (final row in rows) {
         final name = (row['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
         final key = name.toLowerCase();
-        final productId = await txn.insert('products', {
-          'name': name,
-          'name_key': key,
-          'barcode': row['barcode'],
-          'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        if (productId == 0) continue;
-        final qty = (row['qty'] as num?)?.toDouble() ?? 0;
-        await txn.insert('batches', {
-          'product_id': productId,
-          'buying_cost': (row['cost'] as num?)?.toDouble(),
-          'selling_price': (row['price'] as num?)?.toDouble(),
-          'qty': qty < 0 ? 0 : qty,
-          'expiry_date': row['expiry'],
-          'supplier': row['supplier'],
-        });
-        added++;
+        final existing = await txn.query('products', where: 'name_key=?', whereArgs: [key], limit: 1);
+        int productId;
+        if (existing.isEmpty) {
+          productId = await txn.insert('products', {
+            'name': name,
+            'name_key': key,
+            'barcode': row['barcode'],
+            'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
+          });
+        } else {
+          productId = existing.first['id'] as int;
+          await txn.update('products', {
+            'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
+          }, where: 'id=?', whereArgs: [productId]);
+        }
+
+        final qty = ((row['qty'] as num?)?.toDouble() ?? 0).clamp(0, double.infinity);
+        final batches = await txn.query('batches', where: 'product_id=?', whereArgs: [productId]);
+        final onHand = batches.fold<double>(0, (sum, b) => sum + ((b['qty'] as num?)?.toDouble() ?? 0));
+        // Re-import may repair an earlier zero-stock import, but never overwrite real stock.
+        if (onHand <= 0) {
+          final values = {
+            'buying_cost': (row['cost'] as num?)?.toDouble(),
+            'selling_price': (row['price'] as num?)?.toDouble(),
+            'qty': qty,
+            'expiry_date': row['expiry'],
+            'supplier': row['supplier'],
+          };
+          if (batches.isEmpty) {
+            await txn.insert('batches', {'product_id': productId, ...values});
+          } else {
+            await txn.update('batches', values, where: 'id=?', whereArgs: [batches.first['id']]);
+          }
+        }
+        imported++;
       }
     });
-    return added;
+    return imported;
   }
 
   Future<int> addProduct({required String name, String? barcode, double minStock = 0}) async {
