@@ -70,7 +70,21 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> alerts() async {
     final db = await database;
-    return db.rawQuery("SELECT p.name, 'Expiry: '||b.expiry_date AS type FROM batches b JOIN products p ON p.id=b.product_id WHERE b.qty>0 AND b.expiry_date IS NOT NULL AND date(b.expiry_date)<=date('now','+90 days') UNION ALL SELECT p.name, 'Low stock' FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock");
+    return db.rawQuery("""
+      SELECT p.name, 'Low stock' AS type,
+        COALESCE(SUM(b.qty),0) AS qty, p.min_stock AS min_stock,
+        NULL AS expiry_date
+      FROM products p LEFT JOIN batches b ON b.product_id=p.id
+      GROUP BY p.id
+      HAVING COALESCE(SUM(b.qty),0)<=p.min_stock
+      UNION ALL
+      SELECT p.name, 'Expiry:' AS type, b.qty AS qty,
+        NULL AS min_stock, b.expiry_date AS expiry_date
+      FROM batches b JOIN products p ON p.id=b.product_id
+      WHERE b.qty>0 AND b.expiry_date IS NOT NULL
+        AND date(b.expiry_date)<=date('now','+90 days')
+      ORDER BY type, name
+    """);
   }
 
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
@@ -85,37 +99,25 @@ class DatabaseHelper {
         final existing = await txn.query('products', where: 'name_key=?', whereArgs: [key], limit: 1);
         final productId = existing.isEmpty
             ? await txn.insert('products', {
-                'name': name,
-                'name_key': key,
-                'barcode': row['barcode'],
+                'name': name, 'name_key': key, 'barcode': row['barcode'],
                 'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
               })
             : existing.first['id'] as int;
         if (existing.isNotEmpty) {
-          await txn.update('products', {
-            'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
-          }, where: 'id=?', whereArgs: [productId]);
+          await txn.update('products', {'min_stock': (row['min'] as num?)?.toDouble() ?? 0}, where: 'id=?', whereArgs: [productId]);
         }
-
         final sourceKey = (row['source_key'] ?? '').toString();
         if (sourceKey.isEmpty) continue;
         final alreadyImported = await txn.query('batches', where: 'source_key=?', whereArgs: [sourceKey], limit: 1);
         if (alreadyImported.isNotEmpty) continue;
-
         final batchValues = {
           'product_id': productId,
           'buying_cost': (row['cost'] as num?)?.toDouble(),
           'selling_price': (row['price'] as num?)?.toDouble(),
           'qty': ((row['qty'] as num?)?.toDouble() ?? 0).clamp(0, double.infinity),
-          'expiry_date': row['expiry'],
-          'supplier': row['supplier'],
-          'source_key': sourceKey,
+          'expiry_date': row['expiry'], 'supplier': row['supplier'], 'source_key': sourceKey,
         };
-
-        // Reuse one legacy import batch per product, then preserve every additional
-        // source row as its own batch. Re-imports are idempotent via source_key.
-        final legacy = await txn.query('batches',
-            where: 'product_id=? AND source_key IS NULL', whereArgs: [productId], limit: 1);
+        final legacy = await txn.query('batches', where: 'product_id=? AND source_key IS NULL', whereArgs: [productId], limit: 1);
         if (legacy.isNotEmpty && !legacyUsed.contains(legacy.first['id'] as int)) {
           final legacyId = legacy.first['id'] as int;
           await txn.update('batches', batchValues, where: 'id=?', whereArgs: [legacyId]);
@@ -187,38 +189,23 @@ class DatabaseHelper {
     final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
     final monthStart = DateTime(now.year, now.month, 1).toIso8601String();
     final nextMonthStart = DateTime(now.year, now.month + 1, 1).toIso8601String();
-
-    // Derive profit from the immutable cost snapshot on each sold batch line.
-    // This prevents later purchase-price edits from changing historical profit.
     Future<Map<String, Object?>> totals(String start, String end) async {
       final rows = await db.rawQuery(
-        '''SELECT
-          COALESCE(SUM(s.total),0) AS sales,
+        '''SELECT COALESCE(SUM(s.total),0) AS sales,
           COALESCE(SUM((si.unit_price-si.unit_cost)*si.qty),0) AS profit
-        FROM sales s
-        LEFT JOIN sale_items si ON si.sale_id=s.id
-        WHERE s.created_at>=? AND s.created_at<?''',
-        [start, end],
-      );
+        FROM sales s LEFT JOIN sale_items si ON si.sale_id=s.id
+        WHERE s.created_at>=? AND s.created_at<?''', [start, end]);
       return rows.first;
     }
-
     final day = await totals(dayStart, dayEnd);
     final month = await totals(monthStart, nextMonthStart);
-    final expenses = await db.rawQuery(
-      'SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?',
-      [dayStart, dayEnd],
-    );
-    final monthExpenses = await db.rawQuery(
-      'SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?',
-      [monthStart, nextMonthStart],
-    );
+    final expenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [dayStart, dayEnd]);
+    final monthExpenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
     return {
-      'sales': (day['sales'] as num).toDouble(),
-      'profit': (day['profit'] as num).toDouble(),
+      'sales': (day['sales'] as num).toDouble(), 'profit': (day['profit'] as num).toDouble(),
       'expenses': (expenses.first['total'] as num).toDouble(),
-      'monthSales': (month['sales'] as num).toDouble(),
-      'monthProfit': (month['profit'] as num).toDouble(),
+      'monthSales': (month['sales'] as num).toDouble(), 'monthProfit': (month['profit'] as num).toDouble(),
       'monthExpenses': (monthExpenses.first['total'] as num).toDouble(),
     };
-  }}
+  }
+}
