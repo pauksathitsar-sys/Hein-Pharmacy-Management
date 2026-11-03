@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
@@ -231,7 +232,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       final bytes = workbook.encode();
       if (bytes == null) throw Exception('Excel ဖိုင်ဖန်တီးမရပါ');
       final fileName = lowOnly ? 'Hein_Low_Stock.xlsx' : alertFilter == 'Expiry:' ? 'Hein_Expiry_Alerts.xlsx' : 'Hein_All_Alerts.xlsx';
-      final path = await FilePicker.platform.saveFile(fileName: fileName, bytes: bytes);
+      final path = await FilePicker.platform.saveFile(fileName: fileName, bytes: Uint8List.fromList(bytes));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(path == null ? 'ဖိုင်သိမ်းခြင်း ပယ်ဖျက်လိုက်သည်' : 'Excel ဖိုင် သိမ်းပြီးပါပြီ')));
     } catch (e) {
