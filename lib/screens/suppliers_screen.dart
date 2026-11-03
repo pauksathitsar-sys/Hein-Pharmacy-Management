@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../database/database_helper.dart';
 
+// Supplier directory with edit-safe purchase history.
 class SuppliersScreen extends StatefulWidget {
   const SuppliersScreen({super.key});
   @override
