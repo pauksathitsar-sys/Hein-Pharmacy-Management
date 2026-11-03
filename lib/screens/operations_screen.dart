@@ -101,7 +101,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
           String cell(int i) => row[i]?.value?.toString().trim() ?? '';
           final medicine = cell(1);
           if (medicine.isEmpty) continue;
-          knownNames.add(medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase());
+          knownNames.add(medicine.replaceAll(RegExp(r'\s+'), ' ').toLowerCase());
           final currentQty = parseNumber(row[6]?.value);
           final openingQty = parseNumber(row[5]?.value);
           rows.add({
@@ -129,7 +129,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
           if (row.length < 2) continue;
           final medicine = row[1]?.value?.toString().trim() ?? '';
           if (medicine.isEmpty) continue;
-          final key = medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
+          final key = medicine.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
           if (!knownNames.add(key)) continue;
           rows.add({
             'source_key': '',
