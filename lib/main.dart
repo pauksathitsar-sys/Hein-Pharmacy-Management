@@ -13,7 +13,7 @@ class HeinPharmacyApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Hein Pharmacy',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF087F72)), useMaterial3: true),
+    theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: const Color(0xFFF8FAF9), colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF103F36))),
     home: const PharmacyHome(),
   );
 }
@@ -30,65 +30,149 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   String search = '';
   String t(String mm, String en) => english ? en : mm;
 
+  void openMenu(String route) {
+    if (route == 'Medicines') {
+      setState(() => tab = 1);
+    } else if (route == 'Expiry') {
+      setState(() => tab = 2);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$route \${t('လုပ်ဆောင်ချက်ကို မကြာမီ ထည့်သွင်းပေးပါမည်။', 'will be added soon.')}')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [_dashboard(), _medicines(), _alerts()];
     return Scaffold(
-      appBar: AppBar(title: Text('💊 ${t('ဟိန်းဆေးဆိုင်','Hein Pharmacy')}'), actions: [
-        TextButton(onPressed: () => setState(() => english = !english), child: Text(english ? 'မြန်မာ' : 'English'))
-      ]),
-      body: pages[tab],
-      bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (v) => setState(() => tab = v), destinations: [
-        NavigationDestination(icon: const Icon(Icons.dashboard_outlined), label: t('ပင်မ','Home')),
-        NavigationDestination(icon: const Icon(Icons.medication_outlined), label: t('ဆေးစာရင်း','Medicines')),
-        NavigationDestination(icon: const Icon(Icons.notifications_outlined), label: t('သတိပေးချက်','Alerts')),
-      ]),
+      body: SafeArea(child: pages[tab]),
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFFEAF1EF),
+        indicatorColor: const Color(0xFFCBE9E3),
+        selectedIndex: tab,
+        onDestinationSelected: (v) => setState(() => tab = v),
+        destinations: [
+          NavigationDestination(icon: const Icon(Icons.grid_view_rounded), label: t('ပင်မ', 'Home')),
+          NavigationDestination(icon: const Icon(Icons.medical_services_outlined), label: t('ဆေးစာရင်း', 'Medicines')),
+          NavigationDestination(icon: const Icon(Icons.notifications_none), label: t('သတိပေးချက်', 'Alerts')),
+        ],
+      ),
     );
   }
 
-  Widget _dashboard() => FutureBuilder<Map<String,int>>(
+  Widget _dashboard() => FutureBuilder<Map<String, int>>(
     future: DatabaseHelper.instance.summary(),
     builder: (context, s) {
-      if (!s.hasData) return const Center(child: CircularProgressIndicator());
-      final v=s.data!;
-      return ListView(padding: const EdgeInsets.all(16), children: [
-        Card(color: Theme.of(context).colorScheme.primaryContainer, child: Padding(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(t('မင်္ဂလာပါ','Welcome'), style: Theme.of(context).textTheme.titleMedium),
-          Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှု','Pharmacy Management'), style: Theme.of(context).textTheme.headlineSmall),
-          Text(t('အင်တာနက်မရှိဘဲ အသုံးပြုနိုင်သည်','Works offline on this device')),
-        ]))),
-        const SizedBox(height: 12),
-        GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisCount: 2, childAspectRatio: 1.55, children: [
-          _tile(t('ဆေးအမျိုးအစား','Medicine types'), '${v['products']}', Icons.medication),
-          _tile(t('လက်ကျန်စုစုပေါင်း','Units in stock'), '${v['units']}', Icons.inventory_2),
-          _tile(t('Stock နည်း','Low stock'), '${v['low']}', Icons.warning_amber),
-          _tile(t('Expiry သတိပေး','Expiry alerts'), '${v['expiry']}', Icons.event_busy),
-        ]),
-      ]);
-    });
+      final v = s.data ?? {'products': 0, 'units': 0, 'low': 0, 'expiry': 0};
+      return ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(22, 22, 22, 24),
+            decoration: const BoxDecoration(color: Color(0xFF103F36), borderRadius: BorderRadius.vertical(bottom: Radius.circular(28))),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const Expanded(child: Text('My Pharmacy', style: TextStyle(color: Colors.white, fontSize: 29, fontWeight: FontWeight.w700))),
+                  IconButton(onPressed: () {}, icon: const Icon(Icons.medication_outlined, color: Colors.white, size: 34)),
+                ]),
+                const SizedBox(height: 8),
+                Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFFD0E3DE), fontSize: 16)),
+                const SizedBox(height: 12),
+                Text('\${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 22),
+                GridView.count(
+                  crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                  crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.55,
+                  children: [
+                    _statCard("Today's Sales", '0 MMK', Icons.point_of_sale_outlined),
+                    _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '\${v['products']}', Icons.medication_outlined),
+                    _statCard(t('လက်ကျန်နည်း', 'Low Stock'), '\${v['low']}', Icons.warning_amber_rounded),
+                    _statCard(t('သက်တမ်းကုန် သတိပေးချက်', 'Expiry Alerts'), '\${v['expiry']}', Icons.event_busy_outlined),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t('Main Menu', 'Main Menu'), style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: Color(0xFF171C1A))),
+              const SizedBox(height: 16),
+              GridView.count(
+                crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.98,
+                children: [
+                  _menuTile(t('ဆေးစာရင်း', 'Medicines'), Icons.medication_outlined, 'Medicines'),
+                  _menuTile(t('အရောင်း', 'Sales'), Icons.shopping_cart_outlined, 'Sales'),
+                  _menuTile(t('အဝယ်', 'Purchases'), Icons.inventory_2_outlined, 'Purchases'),
+                  _menuTile(t('သက်တမ်းကုန်', 'Expiry'), Icons.event_available_outlined, 'Expiry'),
+                  _menuTile(t('အစီရင်ခံစာ', 'Reports'), Icons.query_stats_rounded, 'Reports'),
+                  _menuTile(t('အသုံးစရိတ်', 'Expenses'), Icons.account_balance_wallet_outlined, 'Expenses'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Center(child: Text(t('အင်တာနက်မရှိဘဲ အသုံးပြုနိုင်သည်', 'Works offline on this device'), style: const TextStyle(color: Colors.black54, fontSize: 13))),
+            ]),
+          ),
+        ],
+      );
+    },
+  );
 
-  Widget _tile(String title, String value, IconData icon) => Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-    Icon(icon, color: const Color(0xFF087F72)), Text(value, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold)), Text(title)
-  ])));
+  Widget _statCard(String label, String value, IconData icon) => Container(
+    padding: const EdgeInsets.all(15),
+    decoration: BoxDecoration(color: const Color(0xFF28594F), borderRadius: BorderRadius.circular(22)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+      Icon(icon, color: const Color(0xFFD7E9E4), size: 25),
+      Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.bold)),
+      Flexible(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13))),
+    ]),
+  );
+
+  Widget _menuTile(String label, IconData icon, String route) => Material(
+    color: const Color(0xFFF0F2F1), borderRadius: BorderRadius.circular(20),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(20), onTap: () => openMenu(route),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 13),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Icon(icon, size: 31, color: Colors.black87),
+          const SizedBox(height: 10),
+          Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+        ]),
+      ),
+    ),
+  );
 
   Widget _medicines() => Column(children: [
-    Padding(padding: const EdgeInsets.all(12), child: TextField(onChanged: (v)=>setState(()=>search=v), decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: t('ဆေးအမည်ရှာရန်','Search medicine'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(14))))),
-    Expanded(child: FutureBuilder<List<Map<String,Object?>>>(
+    Padding(padding: const EdgeInsets.all(12), child: TextField(
+      onChanged: (v) => setState(() => search = v),
+      decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: t('ဆေးအမည်ရှာရန်', 'Search medicine'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(14))),
+    )),
+    Expanded(child: FutureBuilder<List<Map<String, Object?>>>(
       key: ValueKey(search), future: DatabaseHelper.instance.products(search),
-      builder: (context,s) {
-        if (!s.hasData) return const Center(child:CircularProgressIndicator());
-        if (s.data!.isEmpty) return Center(child:Text(t('ဆေးစာရင်းမရှိသေးပါ','No medicines imported yet')));
-        return ListView.builder(itemCount:s.data!.length,itemBuilder:(context,i) {
-          final p=s.data![i]; return ListTile(leading:const Icon(Icons.medication),title:Text('${p['name']}'),trailing:Text('${p['qty']}'));
+      builder: (context, s) {
+        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        if (s.data!.isEmpty) return Center(child: Text(t('ဆေးစာရင်း မထည့်ရသေးပါ', 'No medicines imported yet')));
+        return ListView.builder(itemCount: s.data!.length, itemBuilder: (context, i) {
+          final p = s.data![i];
+          return ListTile(leading: const Icon(Icons.medication), title: Text('\${p['name']}'), trailing: Text('\${p['qty']}'));
         });
-      }))
+      },
+    )),
   ]);
 
-  Widget _alerts() => FutureBuilder<List<Map<String,Object?>>>(
+  Widget _alerts() => FutureBuilder<List<Map<String, Object?>>>(
     future: DatabaseHelper.instance.alerts(),
-    builder:(context,s) {
-      if (!s.hasData) return const Center(child:CircularProgressIndicator());
-      if (s.data!.isEmpty) return Center(child:Text(t('သတိပေးချက်မရှိပါ','No alerts')));
-      return ListView(children:s.data!.map((a)=>ListTile(leading:const Icon(Icons.warning,color:Colors.orange),title:Text('${a['name']}'),subtitle:Text('${a['type']}'))).toList());
-    });
+    builder: (context, s) {
+      if (!s.hasData) return const Center(child: CircularProgressIndicator());
+      if (s.data!.isEmpty) return Center(child: Text(t('သတိပေးချက် မရှိပါ', 'No alerts')));
+      return ListView(children: s.data!.map((a) => ListTile(
+        leading: const Icon(Icons.warning, color: Colors.orange),
+        title: Text('\${a['name']}'), subtitle: Text('\${a['type']}'),
+      )).toList());
+    },
+  );
 }
