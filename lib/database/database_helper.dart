@@ -11,7 +11,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 3,
+    _db = await openDatabase(path, version: 4,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -20,6 +20,7 @@ class DatabaseHelper {
         await db.execute('CREATE TABLE sales(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0,receipt_number TEXT UNIQUE,profit REAL NOT NULL DEFAULT 0)');
         await db.execute('CREATE TABLE sale_items(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,unit_price REAL NOT NULL,unit_cost REAL NOT NULL)');
         await db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN (\'owner\',\'staff\')))');
+        await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
         await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
       },
@@ -36,6 +37,11 @@ class DatabaseHelper {
         if (oldVersion < 3) {
           await db.execute('ALTER TABLE batches ADD COLUMN source_key TEXT');
           await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_source_key ON batches(source_key)');
+        }
+        if (oldVersion < 4) {
+          await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await db.execute("INSERT OR IGNORE INTO suppliers(name) SELECT DISTINCT TRIM(supplier) FROM batches WHERE supplier IS NOT NULL AND TRIM(supplier)<>''");
+          await db.execute("INSERT OR IGNORE INTO suppliers(name) SELECT DISTINCT TRIM(supplier) FROM purchase_headers WHERE supplier IS NOT NULL AND TRIM(supplier)<>''");
         }
       });
     return _db!;
@@ -175,6 +181,55 @@ class DatabaseHelper {
       await txn.update('sales', {'profit': profit}, where: 'id=?', whereArgs: [saleId]);
       return {'receipt': receipt, 'total': qty * price, 'profit': profit};
     });
+  }
+
+
+  Future<List<Map<String, Object?>>> suppliers([String query = '']) async {
+    final db = await database;
+    return db.rawQuery(
+      "SELECT s.id,s.name,s.phone,s.address,s.note,COUNT(DISTINCT b.id) AS batch_count,COALESCE(SUM(b.qty),0) AS stock_qty,COALESCE((SELECT SUM(ph.total) FROM purchase_headers ph WHERE TRIM(COALESCE(ph.supplier,''))=s.name),0) AS purchase_total FROM suppliers s LEFT JOIN batches b ON TRIM(COALESCE(b.supplier,''))=s.name WHERE s.name LIKE ? GROUP BY s.id ORDER BY s.name",
+      ['%$query%'],
+    );
+  }
+
+  Future<int> addSupplier({required String name, String? phone, String? address, String? note}) async {
+    final db = await database;
+    final clean = name.trim();
+    if (clean.isEmpty) throw Exception('Supplier အမည် ဖြည့်ပါ');
+    return db.insert('suppliers', {
+      'name': clean, 'phone': phone?.trim(), 'address': address?.trim(), 'note': note?.trim(),
+    });
+  }
+
+  Future<void> updateSupplier({required int id, required String name, String? phone, String? address, String? note}) async {
+    final db = await database;
+    final clean = name.trim();
+    if (clean.isEmpty) throw Exception('Supplier အမည် ဖြည့်ပါ');
+    await db.transaction((txn) async {
+      final old = await txn.query('suppliers', columns: ['name'], where: 'id=?', whereArgs: [id], limit: 1);
+      if (old.isEmpty) throw Exception('Supplier မတွေ့ပါ');
+      final oldName = old.first['name'] as String;
+      await txn.update('suppliers', {
+        'name': clean, 'phone': phone?.trim(), 'address': address?.trim(), 'note': note?.trim(),
+      }, where: 'id=?', whereArgs: [id]);
+      await txn.update('batches', {'supplier': clean}, where: 'TRIM(supplier)=?', whereArgs: [oldName]);
+      await txn.update('purchase_headers', {'supplier': clean}, where: 'TRIM(supplier)=?', whereArgs: [oldName]);
+    });
+  }
+
+  Future<void> deleteSupplier(int id) async {
+    final db = await database;
+    final rows = await db.query('suppliers', columns: ['name'], where: 'id=?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return;
+    final name = rows.first['name'] as String;
+    final used = await db.rawQuery(
+      "SELECT (SELECT COUNT(*) FROM batches WHERE TRIM(COALESCE(supplier,''))=?) + (SELECT COUNT(*) FROM purchase_headers WHERE TRIM(COALESCE(supplier,''))=?) AS total",
+      [name, name],
+    );
+    if (((used.first['total'] as num?)?.toInt() ?? 0) > 0) {
+      throw Exception('ဝယ်ယူမှု/Stock မှတ်တမ်းရှိသော Supplier ကို ဖျက်မရပါ။ အမည်နှင့်အချက်အလက်ကိုသာ ပြင်နိုင်ပါသည်။');
+    }
+    await db.delete('suppliers', where: 'id=?', whereArgs: [id]);
   }
 
   Future<void> addExpense({required String category, required double amount, String? description}) async {
