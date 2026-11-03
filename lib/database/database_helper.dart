@@ -6,40 +6,115 @@ class DatabaseHelper {
   DatabaseHelper._();
   static final instance = DatabaseHelper._();
   Database? _db;
+
   Future<Database> get database async {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 1, onConfigure: (db) async {
-      await db.execute('PRAGMA foreign_keys=ON');
-    }, onCreate: (db, version) async {
-      await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,min_stock REAL NOT NULL DEFAULT 0)');
-      await db.execute('CREATE TABLE batches(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),buying_cost REAL,selling_price REAL,qty REAL NOT NULL DEFAULT 0,expiry_date TEXT,supplier TEXT)');
-      await db.execute('CREATE TABLE sales(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0)');
-      await db.execute('CREATE TABLE sale_items(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,unit_price REAL NOT NULL,unit_cost REAL NOT NULL)');
-      await db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN (\'owner\',\'staff\')))');
-      await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
-      await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
-    });
+    _db = await openDatabase(path, version: 2,
+      onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
+      onCreate: (db, version) async {
+        await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
+        await db.execute('CREATE TABLE batches(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),buying_cost REAL,selling_price REAL,qty REAL NOT NULL DEFAULT 0,expiry_date TEXT,supplier TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        await _createOperationsTables(db);
+        await db.execute('CREATE TABLE sales(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0,receipt_number TEXT UNIQUE,profit REAL NOT NULL DEFAULT 0)');
+        await db.execute('CREATE TABLE sale_items(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,unit_price REAL NOT NULL,unit_cost REAL NOT NULL)');
+        await db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN (\'owner\',\'staff\')))');
+        await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
+        await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE products ADD COLUMN barcode TEXT');
+          await db.execute('ALTER TABLE sales ADD COLUMN receipt_number TEXT');
+          await db.execute('ALTER TABLE sales ADD COLUMN profit REAL NOT NULL DEFAULT 0');
+          await db.execute('CREATE TABLE IF NOT EXISTS purchase_headers(id INTEGER PRIMARY KEY AUTOINCREMENT,supplier TEXT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0)');
+          await db.execute('CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category TEXT NOT NULL,amount REAL NOT NULL,description TEXT,created_at TEXT NOT NULL)');
+          await db.execute('CREATE TABLE IF NOT EXISTS stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,batch_id INTEGER,kind TEXT NOT NULL,qty REAL NOT NULL,created_at TEXT NOT NULL)');
+        }
+      });
     return _db!;
   }
 
-  Future<Map<String,int>> summary() async {
-    final db=await database;
-    final products=Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
-    final units=(Sqflite.firstIntValue(await db.rawQuery('SELECT CAST(COALESCE(SUM(qty),0) AS INTEGER) FROM batches')) ?? 0);
-    final low=Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM (SELECT p.id FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock)')) ?? 0;
-    final expiry=Sqflite.firstIntValue(await db.rawQuery("SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date('now','+90 days')")) ?? 0;
-    return {'products':products,'units':units,'low':low,'expiry':expiry};
+  static Future<void> _createOperationsTables(Database db) async {
+    await db.execute('CREATE TABLE purchase_headers(id INTEGER PRIMARY KEY AUTOINCREMENT,supplier TEXT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0)');
+    await db.execute('CREATE TABLE purchase_items(id INTEGER PRIMARY KEY AUTOINCREMENT,purchase_id INTEGER NOT NULL REFERENCES purchase_headers(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,cost REAL NOT NULL)');
+    await db.execute('CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category TEXT NOT NULL,amount REAL NOT NULL,description TEXT,created_at TEXT NOT NULL)');
+    await db.execute('CREATE TABLE stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,batch_id INTEGER,kind TEXT NOT NULL,qty REAL NOT NULL,created_at TEXT NOT NULL)');
   }
 
-  Future<List<Map<String,Object?>>> products(String q) async {
-    final db=await database;
-    return db.rawQuery('SELECT p.id,p.name,COALESCE(SUM(b.qty),0) AS qty FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.name LIKE ? GROUP BY p.id ORDER BY p.name',['%$q%']);
+  Future<Map<String, int>> summary() async {
+    final db = await database;
+    final products = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
+    final low = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM (SELECT p.id FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock)')) ?? 0;
+    final expiry = Sqflite.firstIntValue(await db.rawQuery("SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date('now','+90 days')")) ?? 0;
+    final sales = Sqflite.firstIntValue(await db.rawQuery("SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales WHERE date(created_at)=date('now')")) ?? 0;
+    return {'products': products, 'low': low, 'expiry': expiry, 'sales': sales};
   }
 
-  Future<List<Map<String,Object?>>> alerts() async {
-    final db=await database;
+  Future<List<Map<String, Object?>>> products(String q) async {
+    final db = await database;
+    return db.rawQuery('SELECT p.id,p.name,p.barcode,COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.name LIKE ? OR COALESCE(p.barcode,\'\') LIKE ? GROUP BY p.id ORDER BY p.name', ['%$q%', '%$q%']);
+  }
+
+  Future<List<Map<String, Object?>>> alerts() async {
+    final db = await database;
     return db.rawQuery("SELECT p.name, 'Expiry: '||b.expiry_date AS type FROM batches b JOIN products p ON p.id=b.product_id WHERE b.qty>0 AND b.expiry_date IS NOT NULL AND date(b.expiry_date)<=date('now','+90 days') UNION ALL SELECT p.name, 'Low stock' FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock");
+  }
+
+  Future<int> addProduct({required String name, String? barcode, double minStock = 0}) async {
+    final db = await database;
+    final key = name.trim().toLowerCase();
+    return db.insert('products', {'name': name.trim(), 'name_key': key, 'barcode': barcode?.trim(), 'min_stock': minStock});
+  }
+
+  Future<void> receiveStock({required int productId, required double qty, required double cost, required double price, String? expiry, String? supplier}) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final batchId = await txn.insert('batches', {'product_id': productId, 'buying_cost': cost, 'selling_price': price, 'qty': qty, 'expiry_date': expiry, 'supplier': supplier});
+      final total = qty * cost;
+      final purchaseId = await txn.insert('purchase_headers', {'supplier': supplier, 'created_at': DateTime.now().toIso8601String(), 'total': total});
+      await txn.insert('purchase_items', {'purchase_id': purchaseId, 'product_id': productId, 'batch_id': batchId, 'qty': qty, 'cost': cost});
+      await txn.insert('stock_movements', {'product_id': productId, 'batch_id': batchId, 'kind': 'purchase_in', 'qty': qty, 'created_at': DateTime.now().toIso8601String()});
+    });
+  }
+
+  Future<Map<String, Object?>> sell({required int productId, required double qty, required double price}) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final batches = await txn.query('batches', where: 'product_id=? AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
+      final available = batches.fold<double>(0, (sum, b) => sum + ((b['qty'] as num?)?.toDouble() ?? 0));
+      if (available < qty) throw Exception('လက်ကျန်မလုံလောက်ပါ (Available: $available)');
+      final now = DateTime.now().toIso8601String();
+      final receipt = 'HEIN-${DateTime.now().millisecondsSinceEpoch}';
+      final saleId = await txn.insert('sales', {'created_at': now, 'total': qty * price, 'receipt_number': receipt, 'profit': 0});
+      var remaining = qty;
+      var profit = 0.0;
+      for (final b in batches) {
+        if (remaining <= 0) break;
+        final onHand = (b['qty'] as num).toDouble();
+        final take = onHand < remaining ? onHand : remaining;
+        final cost = (b['buying_cost'] as num?)?.toDouble() ?? 0;
+        await txn.update('batches', {'qty': onHand - take}, where: 'id=?', whereArgs: [b['id']]);
+        await txn.insert('sale_items', {'sale_id': saleId, 'product_id': productId, 'batch_id': b['id'], 'qty': take, 'unit_price': price, 'unit_cost': cost});
+        await txn.insert('stock_movements', {'product_id': productId, 'batch_id': b['id'], 'kind': 'sale_out', 'qty': take, 'created_at': now});
+        profit += (price - cost) * take;
+        remaining -= take;
+      }
+      await txn.update('sales', {'profit': profit}, where: 'id=?', whereArgs: [saleId]);
+      return {'receipt': receipt, 'total': qty * price, 'profit': profit};
+    });
+  }
+
+  Future<void> addExpense({required String category, required double amount, String? description}) async {
+    final db = await database;
+    await db.insert('expenses', {'category': category, 'amount': amount, 'description': description, 'created_at': DateTime.now().toIso8601String()});
+  }
+
+  Future<Map<String, double>> report() async {
+    final db = await database;
+    final rows = await db.rawQuery("SELECT COALESCE(SUM(total),0) AS sales,COALESCE(SUM(profit),0) AS profit FROM sales WHERE date(created_at)=date('now')");
+    final expenses = await db.rawQuery("SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(created_at)=date('now')");
+    return {'sales': (rows.first['sales'] as num).toDouble(), 'profit': (rows.first['profit'] as num).toDouble(), 'expenses': (expenses.first['total'] as num).toDouble()};
   }
 }
