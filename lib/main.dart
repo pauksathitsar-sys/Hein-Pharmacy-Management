@@ -29,7 +29,21 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   int tab = 0;
   bool english = false;
   String search = '';
+  String? alertFilter;
   String t(String mm, String en) => english ? en : mm;
+
+  void openStat(String stat) {
+    if (stat == 'sales') {
+      openMenu('Reports');
+    } else if (stat == 'products') {
+      setState(() => tab = 1);
+    } else {
+      setState(() {
+        alertFilter = stat == 'low' ? 'Low stock' : 'Expiry:';
+        tab = 2;
+      });
+    }
+  }
 
   Future<void> openMenu(String route) async {
     if (route == 'Expiry') {
@@ -49,7 +63,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
         backgroundColor: const Color(0xFFEAF1EF),
         indicatorColor: const Color(0xFFCBE9E3),
         selectedIndex: tab,
-        onDestinationSelected: (v) => setState(() => tab = v),
+        onDestinationSelected: (v) => setState(() { tab = v; if (v == 2) alertFilter = null; }),
         destinations: [
           NavigationDestination(icon: const Icon(Icons.grid_view_rounded), label: t('ပင်မ', 'Home')),
           NavigationDestination(icon: const Icon(Icons.medical_services_outlined), label: t('ဆေးစာရင်း', 'Medicines')),
@@ -89,10 +103,10 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
                   crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.20,
                   children: [
-                    _statCard(t('ယနေ့အရောင်း', "Today's Sales"), '${v['sales']} MMK', Icons.point_of_sale_outlined),
-                    _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined),
-                    _statCard(t('လက်ကျန်နည်း', 'Low Stock'), '${v['low']}', Icons.warning_amber_rounded),
-                    _statCard(t('သက်တမ်းကုန် သတိပေးချက်', 'Expiry Alerts'), '${v['expiry']}', Icons.event_busy_outlined),
+                    _statCard(t('ယနေ့အရောင်း', "Today's Sales"), '${v['sales']} MMK', Icons.point_of_sale_outlined, () => openStat('sales')),
+                    _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined, () => openStat('products')),
+                    _statCard(t('လက်ကျန်နည်း', 'Low Stock'), '${v['low']}', Icons.warning_amber_rounded, () => openStat('low')),
+                    _statCard(t('သက်တမ်းကုန် သတိပေးချက်', 'Expiry Alerts'), '${v['expiry']}', Icons.event_busy_outlined, () => openStat('expiry')),
                   ],
                 ),
               ],
@@ -124,10 +138,15 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     },
   );
 
-  Widget _statCard(String label, String value, IconData icon) => Container(
-    padding: const EdgeInsets.all(15),
-    decoration: BoxDecoration(color: const Color(0xFF28594F), borderRadius: BorderRadius.circular(22)),
-    child: Column(
+  Widget _statCard(String label, String value, IconData icon, VoidCallback onTap) => Material(
+    color: const Color(0xFF28594F),
+    borderRadius: BorderRadius.circular(22),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(22),
+      child: Padding(
+        padding: const EdgeInsets.all(15),
+        child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -144,6 +163,8 @@ class _PharmacyHomeState extends State<PharmacyHome> {
             color: Colors.white, fontSize: 27, fontWeight: FontWeight.bold)),
         ),
       ],
+        ),
+      ),
     ),
   );
 
@@ -184,8 +205,14 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     future: DatabaseHelper.instance.alerts(),
     builder: (context, s) {
       if (!s.hasData) return const Center(child: CircularProgressIndicator());
-      if (s.data!.isEmpty) return Center(child: Text(t('သတိပေးချက် မရှိပါ', 'No alerts')));
-      return ListView(children: s.data!.map((a) => ListTile(
+      final allAlerts = s.data!;
+      final visibleAlerts = alertFilter == null
+          ? allAlerts
+          : allAlerts.where((a) => alertFilter == 'Low stock'
+              ? a['type'] == 'Low stock'
+              : (a['type'] ?? '').toString().startsWith('Expiry:')).toList();
+      if (visibleAlerts.isEmpty) return Center(child: Text(t('သတိပေးချက် မရှိပါ', 'No alerts')));
+      return ListView(children: visibleAlerts.map((a) => ListTile(
         leading: const Icon(Icons.warning, color: Colors.orange),
         title: Text('${a['name']}'), subtitle: Text('${a['type']}'),
       )).toList());
