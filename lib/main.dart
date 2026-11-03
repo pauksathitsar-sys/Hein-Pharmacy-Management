@@ -88,7 +88,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
                   crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.20,
                   children: [
-                    _statCard("Today's Sales", '0 MMK', Icons.point_of_sale_outlined),
+                    _statCard(t('ယနေ့အရောင်း', "Today's Sales"), '${v['sales']} MMK', Icons.point_of_sale_outlined),
                     _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined),
                     _statCard(t('လက်ကျန်နည်း', 'Low Stock'), '${v['low']}', Icons.warning_amber_rounded),
                     _statCard(t('သက်တမ်းကုန် သတိပေးချက်', 'Expiry Alerts'), '${v['expiry']}', Icons.event_busy_outlined),
