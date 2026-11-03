@@ -187,8 +187,13 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   int? _daysUntilExpiry(Object? value) {
-    final date = DateTime.tryParse((value ?? '').toString());
-    if (date == null) return null;
+    final raw = (value ?? '').toString().trim();
+    final date = DateTime.tryParse(raw);
+    if (date == null || date.year < 1900 || date.year > 2200) return null;
+    // Reject impossible or normalized dates instead of calculating misleading days.
+    if (date.toIso8601String().substring(0, 10) != raw.substring(0, raw.length >= 10 ? 10 : raw.length)) {
+      return null;
+    }
     final now = DateTime.now();
     return DateTime(date.year, date.month, date.day)
         .difference(DateTime(now.year, now.month, now.day)).inDays;
@@ -197,46 +202,59 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   Future<void> _exportAlerts(List<Map<String, Object?>> rows) async {
     try {
       final workbook = Excel.createExcel();
+      // Remove the package's automatically-created empty worksheet.
+      workbook.delete('Sheet1');
       final sheet = workbook['Alerts'];
-      final lowOnly = alertFilter == 'Low stock';
-      if (lowOnly) {
-        sheet.appendRow([
-          TextCellValue('ဆေးအမည်'), TextCellValue('လက်ကျန်အရေအတွက်'),
-          TextCellValue('သတ်မှတ်အနည်းဆုံးလက်ကျန်'),
-        ]);
-      } else {
-        sheet.appendRow([
-          TextCellValue('ဆေးအမည်'), TextCellValue('သက်တမ်းကုန်ရက်'),
-          TextCellValue('ကျန်ရက်'), TextCellValue('လက်ကျန်အရေအတွက်'),
-          TextCellValue('အခြေအနေ'),
-        ]);
-      }
+      sheet.appendRow([
+        TextCellValue('ဆေးအမည်'),
+        TextCellValue('သက်တမ်းကုန်ရက်'),
+        TextCellValue('ကျန်ရက်'),
+        TextCellValue('လက်ကျန်အရေအတွက်'),
+        TextCellValue('အခြေအနေ'),
+        TextCellValue('သတ်မှတ်အနည်းဆုံးလက်ကျန်'),
+      ]);
       for (final row in rows) {
-        if (lowOnly) {
-          sheet.appendRow([
-            TextCellValue('${row['name']}'),
-            DoubleCellValue((row['qty'] as num?)?.toDouble() ?? 0),
-            DoubleCellValue((row['min_stock'] as num?)?.toDouble() ?? 0),
-          ]);
-        } else {
-          final days = _daysUntilExpiry(row['expiry_date']);
-          sheet.appendRow([
-            TextCellValue('${row['name']}'),
-            TextCellValue('${row['expiry_date'] ?? ''}'),
-            days == null ? TextCellValue('-') : IntCellValue(days),
-            DoubleCellValue((row['qty'] as num?)?.toDouble() ?? 0),
-            TextCellValue(days == null ? 'ရက်စွဲမမှန်' : days < 0 ? 'သက်တမ်းကုန်ပြီး' : days == 0 ? 'ယနေ့ကုန်မည်' : 'သက်တမ်းမကုန်သေး'),
-          ]);
-        }
+        final isLow = row['type'] == 'Low stock';
+        final days = isLow ? null : _daysUntilExpiry(row['expiry_date']);
+        final expiry = (row['expiry_date'] ?? '').toString();
+        sheet.appendRow([
+          TextCellValue('${row['name']}'),
+          TextCellValue(isLow ? '' : expiry),
+          isLow || days == null ? TextCellValue('-') : IntCellValue(days),
+          DoubleCellValue((row['qty'] as num?)?.toDouble() ?? 0),
+          TextCellValue(isLow
+              ? 'လက်ကျန်နည်း'
+              : days == null
+                  ? 'ရက်စွဲမမှန် — ပြန်စစ်ရန်'
+                  : days < 0
+                      ? 'သက်တမ်းကုန်ပြီး'
+                      : days == 0
+                          ? 'ယနေ့ကုန်မည်'
+                          : 'သက်တမ်းမကုန်သေး'),
+          isLow
+              ? DoubleCellValue((row['min_stock'] as num?)?.toDouble() ?? 0)
+              : TextCellValue(''),
+        ]);
       }
       final bytes = workbook.encode();
       if (bytes == null) throw Exception('Excel ဖိုင်ဖန်တီးမရပါ');
-      final fileName = lowOnly ? 'Hein_Low_Stock.xlsx' : alertFilter == 'Expiry:' ? 'Hein_Expiry_Alerts.xlsx' : 'Hein_All_Alerts.xlsx';
-      final path = await FilePicker.platform.saveFile(fileName: fileName, bytes: Uint8List.fromList(bytes));
+      final fileName = alertFilter == 'Low stock'
+          ? 'Hein_Low_Stock.xlsx'
+          : alertFilter == 'Expiry:'
+              ? 'Hein_Expiry_Alerts.xlsx'
+              : 'Hein_All_Alerts.xlsx';
+      final path = await FilePicker.platform.saveFile(
+        fileName: fileName,
+        bytes: Uint8List.fromList(bytes),
+      );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(path == null ? 'ဖိုင်သိမ်းခြင်း ပယ်ဖျက်လိုက်သည်' : 'Excel ဖိုင် သိမ်းပြီးပါပြီ')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(path == null ? 'ဖိုင်သိမ်းခြင်း ပယ်ဖျက်လိုက်သည်' : 'Excel ဖိုင် သိမ်းပြီးပါပြီ'),
+      ));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel ထုတ်မရပါ: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel ထုတ်မရပါ: $e')));
+      }
     }
   }
 
