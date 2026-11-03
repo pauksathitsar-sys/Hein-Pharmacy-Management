@@ -26,10 +26,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   Future<void> editSupplier({Map<String, Object?>? supplier}) async {
-    final name = TextEditingController(text: '\${supplier?['name'] ?? ''}');
-    final phone = TextEditingController(text: '\${supplier?['phone'] ?? ''}');
-    final address = TextEditingController(text: '\${supplier?['address'] ?? ''}');
-    final note = TextEditingController(text: '\${supplier?['note'] ?? ''}');
+    final name = TextEditingController(text: '${supplier?['name'] ?? ''}');
+    final phone = TextEditingController(text: '${supplier?['phone'] ?? ''}');
+    final address = TextEditingController(text: '${supplier?['address'] ?? ''}');
+    final note = TextEditingController(text: '${supplier?['note'] ?? ''}');
     final formKey = GlobalKey<FormState>();
     final result = await showDialog<bool>(
       context: context,
@@ -73,7 +73,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   Future<void> removeSupplier(Map<String, Object?> row) async {
     final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('Supplier ဖျက်မည်လား?'),
-      content: Text('\${row['name']} ကို ဖျက်ရန် သေချာပါသလား?'),
+      content: Text('${row['name']} ကို ဖျက်ရန် သေချာပါသလား?'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('မဖျက်ပါ')),
         FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('ဖျက်မည်')),
@@ -103,7 +103,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         future: loading,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-          if (snapshot.hasError) return Center(child: Text('ဖတ်မရပါ: \${snapshot.error}'));
+          if (snapshot.hasError) return Center(child: Text('ဖတ်မရပါ: ${snapshot.error}'));
           final rows = snapshot.data ?? [];
           if (rows.isEmpty) return const Center(child: Text('Supplier မရှိသေးပါ'));
           return ListView.builder(itemCount: rows.length, itemBuilder: (context, index) {
@@ -112,13 +112,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             final address = (row['address'] ?? '').toString();
             return Card(margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: ListTile(
               leading: const CircleAvatar(child: Icon(Icons.local_shipping_outlined)),
-              title: Text('\${row['name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+              title: Text('${row['name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text([
                 if (phone.isNotEmpty) phone,
                 if (address.isNotEmpty) address,
-                'Stock Batch: \${row['batch_count']} ခု  •  လက်ကျန်: \${row['stock_qty']}',
-                'ဝယ်ယူမှုစုစုပေါင်း: \${(row['purchase_total'] as num? ?? 0).toStringAsFixed(0)} MMK',
-              ].join('\\n')),
+                'Stock Batch: ${row['batch_count']} ခု  •  လက်ကျန်: ${row['stock_qty']}',
+                'ဝယ်ယူမှုစုစုပေါင်း: ${(row['purchase_total'] as num? ?? 0).toStringAsFixed(0)} MMK',
+              ].join('\n')),
               isThreeLine: true,
               trailing: PopupMenuButton<String>(
                 onSelected: (v) => v == 'edit' ? editSupplier(supplier: row) : removeSupplier(row),
