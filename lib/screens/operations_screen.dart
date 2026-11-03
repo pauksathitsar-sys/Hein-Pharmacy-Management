@@ -84,34 +84,68 @@ class _OperationsScreenState extends State<OperationsScreen> {
       if (picked == null || picked.files.single.bytes == null) return;
       final workbook = Excel.decodeBytes(picked.files.single.bytes!);
       final rows = <Map<String, Object?>>[];
-      // Master_Sheet is the stock source of truth. Sheet1 is a catalogue copy,
-      // so it is only used as fallback when Master_Sheet is absent.
-      final sheetName = workbook.tables.containsKey('Master_Sheet') ? 'Master_Sheet' : 'Sheet1';
-      final sheet = workbook.tables[sheetName];
-      if (sheet == null) throw Exception('Master_Sheet / Sheet1 မတွေ့ပါ');
-      for (var rowIndex = 1; rowIndex < sheet.rows.length; rowIndex++) {
-        final row = sheet.rows[rowIndex];
-        if (row.length < 12) continue;
-        String cell(int i) => row[i]?.value?.toString().trim() ?? '';
-        final medicine = cell(1);
-        if (medicine.isEmpty) continue;
-        final currentQty = parseNumber(row[6]?.value);
-        final openingQty = parseNumber(row[5]?.value);
-        rows.add({
-          'source_key': 'excel:$sheetName:$rowIndex',
-          'name': medicine,
-          'cost': parseNumber(row[2]?.value),
-          'price': parseNumber(row[3]?.value),
-          // A real zero balance must remain zero; opening stock is only a fallback for blank cells.
-          'qty': currentQty ?? openingQty ?? 0,
-          'expiry': expiryText(row[8]?.value),
-          'min': parseNumber(row[10]?.value) ?? 0,
-          'supplier': cell(11).isEmpty ? null : cell(11),
-        });
+      final master = workbook.tables['Master_Sheet'];
+      final catalogue = workbook.tables['Sheet1'];
+      if (master == null && catalogue == null) {
+        throw Exception('Master_Sheet / Sheet1 မတွေ့ပါ');
       }
+
+      final stockSheet = master ?? catalogue!;
+      final stockSheetName = master != null ? 'Master_Sheet' : 'Sheet1';
+      final knownNames = <String>{};
+
+      void addStockRows(Sheet sheet, String sheetName) {
+        for (var rowIndex = 1; rowIndex < sheet.rows.length; rowIndex++) {
+          final row = sheet.rows[rowIndex];
+          if (row.length < 12) continue;
+          String cell(int i) => row[i]?.value?.toString().trim() ?? '';
+          final medicine = cell(1);
+          if (medicine.isEmpty) continue;
+          knownNames.add(medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase());
+          final currentQty = parseNumber(row[6]?.value);
+          final openingQty = parseNumber(row[5]?.value);
+          rows.add({
+            'source_key': 'excel:$sheetName:$rowIndex',
+            'name': medicine,
+            'cost': parseNumber(row[2]?.value),
+            'price': parseNumber(row[3]?.value),
+            // A real zero balance must remain zero; opening stock is only a fallback for blank cells.
+            'qty': currentQty ?? openingQty ?? 0,
+            'expiry': expiryText(row[8]?.value),
+            'min': parseNumber(row[10]?.value) ?? 0,
+            'supplier': cell(11).isEmpty ? null : cell(11),
+          });
+        }
+      }
+
+      addStockRows(stockSheet, stockSheetName);
+
+      // Master_Sheet owns stock quantities and batches. Add only catalogue names
+      // missing from it; these rows create products without inventing stock batches.
+      var catalogueOnly = 0;
+      if (master != null && catalogue != null) {
+        for (var rowIndex = 1; rowIndex < catalogue.rows.length; rowIndex++) {
+          final row = catalogue.rows[rowIndex];
+          if (row.length < 2) continue;
+          final medicine = row[1]?.value?.toString().trim() ?? '';
+          if (medicine.isEmpty) continue;
+          final key = medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
+          if (!knownNames.add(key)) continue;
+          rows.add({
+            'source_key': '',
+            'name': medicine,
+            'qty': 0,
+            'min': 0,
+          });
+          catalogueOnly++;
+        }
+      }
+
       final count = await DatabaseHelper.instance.importCatalogue(rows);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Stock Batch $count တန်းကို ထည့်သွင်း/စစ်ဆေးပြီးပါပြီ။ ထပ် Import လုပ်လည်း ထပ်မပေါင်းပါ။')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        'Stock Batch $count တန်း၊ Stock မပါသော Catalogue ဆေး $catalogueOnly မျိုး ထည့်သွင်း/စစ်ဆေးပြီးပါပြီ။ ထပ် Import လုပ်လည်း Stock ထပ်မပေါင်းပါ။'
+      )));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel Import မအောင်မြင်ပါ: $e')));
     }
