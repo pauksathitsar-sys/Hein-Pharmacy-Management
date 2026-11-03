@@ -4,6 +4,7 @@ import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import 'database/database_helper.dart';
 import 'screens/operations_screen.dart';
+import 'screens/suppliers_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -53,7 +54,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       setState(() => tab = 2);
       return;
     }
-    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => OperationsScreen(mode: route)));
+    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => route == 'Suppliers' ? const SuppliersScreen() : OperationsScreen(mode: route)));
     if (mounted && changed == true) setState(() {});
   }
 
@@ -130,6 +131,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('သက်တမ်းကုန်', 'Expiry'), Icons.event_available_outlined, 'Expiry'),
                   _menuTile(t('အစီရင်ခံစာ', 'Reports'), Icons.query_stats_rounded, 'Reports'),
                   _menuTile(t('အသုံးစရိတ်', 'Expenses'), Icons.account_balance_wallet_outlined, 'Expenses'),
+                  _menuTile(t('ကုန်ပေးသွင်းသူ', 'Suppliers'), Icons.local_shipping_outlined, 'Suppliers'),
                 ],
               ),
               const SizedBox(height: 12),
