@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:excel/excel.dart';
+import 'package:file_picker/file_picker.dart';
 import '../database/database_helper.dart';
 
 class OperationsScreen extends StatefulWidget {
@@ -38,6 +40,65 @@ class _OperationsScreenState extends State<OperationsScreen> {
     'Expenses' => 'အသုံးစရိတ်ထည့်ရန်',
     _ => 'အစီရင်ခံစာ',
   };
+
+  String? expiryText(dynamic value) {
+    if (value == null) return null;
+    try {
+      final dt = (value as dynamic).asDateTimeLocal() as DateTime;
+      return dt.toIso8601String().substring(0, 10);
+    } catch (_) {
+      final raw = value.toString().trim();
+      if (raw.isEmpty) return null;
+      final iso = DateTime.tryParse(raw);
+      if (iso != null) return iso.toIso8601String().substring(0, 10);
+      final parts = raw.split('/');
+      if (parts.length == 3) {
+        final day = int.tryParse(parts[0]);
+        final month = int.tryParse(parts[1]);
+        var year = int.tryParse(parts[2]);
+        if (day != null && month != null && year != null) {
+          if (year < 100) year += 2000;
+          return '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+        }
+      }
+      return null;
+    }
+  }
+
+  Future<void> importWorkbook() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx'], withData: true);
+      if (picked == null || picked.files.single.bytes == null) return;
+      final workbook = Excel.decodeBytes(picked.files.single.bytes!);
+      final seen = <String>{};
+      final rows = <Map<String, Object?>>[];
+      for (final sheetName in ['Master_Sheet', 'Sheet1']) {
+        final sheet = workbook.tables[sheetName];
+        if (sheet == null) continue;
+        for (final row in sheet.rows.skip(1)) {
+          if (row.length < 12) continue;
+          String cell(int i) => row[i]?.value?.toString().trim() ?? '';
+          final medicine = cell(1);
+          if (medicine.isEmpty || !seen.add(medicine.toLowerCase())) continue;
+          double? number(int i) => double.tryParse(cell(i).replaceAll(',', ''));
+          rows.add({
+            'name': medicine,
+            'cost': number(2),
+            'price': number(3),
+            'qty': number(6) ?? 0,
+            'expiry': expiryText(row[8]?.value),
+            'min': number(10) ?? 0,
+            'supplier': cell(11).isEmpty ? null : cell(11),
+          });
+        }
+      }
+      final count = await DatabaseHelper.instance.importCatalogue(rows);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ဆေးစာရင်း $count မျိုး ထည့်သွင်းပြီးပါပြီ။ ထပ်နေသောဆေးများကို ကျော်ထားသည်။')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel Import မအောင်မြင်ပါ: $e')));
+    }
+  }
 
   Future<void> save() async {
     if (busy) return;
@@ -80,6 +141,8 @@ class _OperationsScreenState extends State<OperationsScreen> {
       appBar: AppBar(title: Text(title)),
       body: ListView(padding: const EdgeInsets.all(18), children: [
         if (widget.mode == 'Medicines') ...[
+          OutlinedButton.icon(onPressed: importWorkbook, icon: const Icon(Icons.file_upload_outlined), label: const Text('Excel မှ ဆေးစာရင်း Import လုပ်ရန်')),
+          const SizedBox(height: 12),
           field(name, 'ဆေးအမည် *'),
           field(barcode, 'Barcode (ရှိလျှင်)'),
           field(minStock, 'အနည်းဆုံးလက်ကျန်', type: TextInputType.number),
