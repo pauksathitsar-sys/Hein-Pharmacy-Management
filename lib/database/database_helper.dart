@@ -53,7 +53,13 @@ class DatabaseHelper {
     final products = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
     final low = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM (SELECT p.id FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock)')) ?? 0;
     final expiry = Sqflite.firstIntValue(await db.rawQuery("SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date('now','+90 days')")) ?? 0;
-    final sales = Sqflite.firstIntValue(await db.rawQuery("SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales WHERE date(created_at)=date('now')")) ?? 0;
+    final now = DateTime.now();
+    final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
+    final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
+    final sales = Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales WHERE created_at>=? AND created_at<?',
+      [dayStart, dayEnd],
+    )) ?? 0;
     return {'products': products, 'low': low, 'expiry': expiry, 'sales': sales};
   }
 
@@ -176,17 +182,43 @@ class DatabaseHelper {
 
   Future<Map<String, double>> report() async {
     final db = await database;
-    final rows = await db.rawQuery("SELECT COALESCE(SUM(total),0) AS sales,COALESCE(SUM(profit),0) AS profit FROM sales WHERE date(created_at)=date('now')");
-    final month = await db.rawQuery("SELECT COALESCE(SUM(total),0) AS sales,COALESCE(SUM(profit),0) AS profit FROM sales WHERE strftime('%Y-%m',created_at)=strftime('%Y-%m','now')");
-    final expenses = await db.rawQuery("SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(created_at)=date('now')");
-    final monthExpenses = await db.rawQuery("SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE strftime('%Y-%m',created_at)=strftime('%Y-%m','now')");
+    final now = DateTime.now();
+    final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
+    final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
+    final monthStart = DateTime(now.year, now.month, 1).toIso8601String();
+    final nextMonthStart = DateTime(now.year, now.month + 1, 1).toIso8601String();
+
+    // Derive profit from the immutable cost snapshot on each sold batch line.
+    // This prevents later purchase-price edits from changing historical profit.
+    Future<Map<String, Object?>> totals(String start, String end) async {
+      final rows = await db.rawQuery(
+        '''SELECT
+          COALESCE(SUM(s.total),0) AS sales,
+          COALESCE(SUM((si.unit_price-si.unit_cost)*si.qty),0) AS profit
+        FROM sales s
+        LEFT JOIN sale_items si ON si.sale_id=s.id
+        WHERE s.created_at>=? AND s.created_at<?''',
+        [start, end],
+      );
+      return rows.first;
+    }
+
+    final day = await totals(dayStart, dayEnd);
+    final month = await totals(monthStart, nextMonthStart);
+    final expenses = await db.rawQuery(
+      'SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?',
+      [dayStart, dayEnd],
+    );
+    final monthExpenses = await db.rawQuery(
+      'SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?',
+      [monthStart, nextMonthStart],
+    );
     return {
-      'sales': (rows.first['sales'] as num).toDouble(),
-      'profit': (rows.first['profit'] as num).toDouble(),
+      'sales': (day['sales'] as num).toDouble(),
+      'profit': (day['profit'] as num).toDouble(),
       'expenses': (expenses.first['total'] as num).toDouble(),
-      'monthSales': (month.first['sales'] as num).toDouble(),
-      'monthProfit': (month.first['profit'] as num).toDouble(),
+      'monthSales': (month['sales'] as num).toDouble(),
+      'monthProfit': (month['profit'] as num).toDouble(),
       'monthExpenses': (monthExpenses.first['total'] as num).toDouble(),
     };
-  }
-}
+  }}
