@@ -36,7 +36,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     } else if (route == 'Expiry') {
       setState(() => tab = 2);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$route \${t('လုပ်ဆောင်ချက်ကို မကြာမီ ထည့်သွင်းပေးပါမည်။', 'will be added soon.')}')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("$route ${t('လုပ်ဆောင်ချက်ကို မကြာမီ ထည့်သွင်းပေးပါမည်။', 'will be added soon.')}")));
     }
   }
 
@@ -80,16 +80,16 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                 const SizedBox(height: 8),
                 Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFFD0E3DE), fontSize: 16)),
                 const SizedBox(height: 12),
-                Text('\${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
+                Text('${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 22),
                 GridView.count(
                   crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
                   crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.55,
                   children: [
                     _statCard("Today's Sales", '0 MMK', Icons.point_of_sale_outlined),
-                    _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '\${v['products']}', Icons.medication_outlined),
-                    _statCard(t('လက်ကျန်နည်း', 'Low Stock'), '\${v['low']}', Icons.warning_amber_rounded),
-                    _statCard(t('သက်တမ်းကုန် သတိပေးချက်', 'Expiry Alerts'), '\${v['expiry']}', Icons.event_busy_outlined),
+                    _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined),
+                    _statCard(t('လက်ကျန်နည်း', 'Low Stock'), '${v['low']}', Icons.warning_amber_rounded),
+                    _statCard(t('သက်တမ်းကုန် သတိပေးချက်', 'Expiry Alerts'), '${v['expiry']}', Icons.event_busy_outlined),
                   ],
                 ),
               ],
@@ -158,7 +158,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
         if (s.data!.isEmpty) return Center(child: Text(t('ဆေးစာရင်း မထည့်ရသေးပါ', 'No medicines imported yet')));
         return ListView.builder(itemCount: s.data!.length, itemBuilder: (context, i) {
           final p = s.data![i];
-          return ListTile(leading: const Icon(Icons.medication), title: Text('\${p['name']}'), trailing: Text('\${p['qty']}'));
+          return ListTile(leading: const Icon(Icons.medication), title: Text('${p['name']}'), trailing: Text('${p['qty']}'));
         });
       },
     )),
@@ -171,7 +171,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       if (s.data!.isEmpty) return Center(child: Text(t('သတိပေးချက် မရှိပါ', 'No alerts')));
       return ListView(children: s.data!.map((a) => ListTile(
         leading: const Icon(Icons.warning, color: Colors.orange),
-        title: Text('\${a['name']}'), subtitle: Text('\${a['type']}'),
+        title: Text('${a['name']}'), subtitle: Text('${a['type']}'),
       )).toList());
     },
   );
