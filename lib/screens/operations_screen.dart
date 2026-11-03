@@ -23,11 +23,13 @@ class _OperationsScreenState extends State<OperationsScreen> {
   final amount = TextEditingController();
   final description = TextEditingController();
   int? productId;
+  final medicineSearch = TextEditingController();
+  List<Map<String, Object?>> medicineRows = [];
   bool busy = false;
 
   @override
   void dispose() {
-    for (final c in [name, barcode, minStock, qty, cost, price, expiry, supplier, category, amount, description]) {
+    for (final c in [name, barcode, minStock, qty, cost, price, expiry, supplier, category, amount, description, medicineSearch]) {
       c.dispose();
     }
     super.dispose();
@@ -124,12 +126,20 @@ class _OperationsScreenState extends State<OperationsScreen> {
         await DatabaseHelper.instance.addProduct(name: name.text, barcode: barcode.text, minStock: double.tryParse(minStock.text) ?? 0);
       } else if (widget.mode == 'Purchases') {
         if (productId == null) throw Exception('ဆေးရွေးပါ');
-        await DatabaseHelper.instance.receiveStock(productId: productId!, qty: double.parse(qty.text), cost: double.parse(cost.text), price: double.parse(price.text), expiry: expiry.text.trim().isEmpty ? null : expiry.text.trim(), supplier: supplier.text.trim());
+        final purchaseQty = double.parse(qty.text);
+        final purchaseCost = double.parse(cost.text);
+        final sellingPrice = double.parse(price.text);
+        if (purchaseQty <= 0 || purchaseCost < 0 || sellingPrice < 0) throw Exception('အရေအတွက်နှင့် ဈေးနှုန်း မှန်ကန်စွာ ဖြည့်ပါ');
+        await DatabaseHelper.instance.receiveStock(productId: productId!, qty: purchaseQty, cost: purchaseCost, price: sellingPrice, expiry: expiry.text.trim().isEmpty ? null : expiry.text.trim(), supplier: supplier.text.trim());
       } else if (widget.mode == 'Sales') {
         if (productId == null) throw Exception('ဆေးရွေးပါ');
-        final result = await DatabaseHelper.instance.sell(productId: productId!, qty: double.parse(qty.text), price: double.parse(price.text));
+        final saleQty = double.parse(qty.text);
+        final salePrice = double.parse(price.text);
+        if (saleQty <= 0 || salePrice < 0) throw Exception('အရေအတွက်နှင့် ရောင်းဈေး မှန်ကန်စွာ ဖြည့်ပါ');
+        final result = await DatabaseHelper.instance.sell(productId: productId!, qty: saleQty, price: salePrice);
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ဘောင်ချာ: ${result['receipt']} | စုစုပေါင်း: ${result['total']} MMK')));
+        Navigator.pop(context, true);
         return;
       } else if (widget.mode == 'Expenses') {
         await DatabaseHelper.instance.addExpense(category: category.text.trim(), amount: double.parse(amount.text), description: description.text.trim());
@@ -164,14 +174,50 @@ class _OperationsScreenState extends State<OperationsScreen> {
         ] else if (widget.mode == 'Sales' || widget.mode == 'Purchases') ...[
           FutureBuilder<List<Map<String, Object?>>>(
             future: DatabaseHelper.instance.products(''),
-            builder: (context, s) {
-              final rows = s.data ?? [];
-              return DropdownButtonFormField<int>(
-                value: productId,
-                decoration: const InputDecoration(labelText: 'ဆေးရွေးရန်', border: OutlineInputBorder()),
-                items: rows.map((p) => DropdownMenuItem<int>(value: p['id'] as int, child: Text('${p['name']} (လက်ကျန် ${p['qty']})', overflow: TextOverflow.ellipsis))).toList(),
-                onChanged: (v) => setState(() => productId = v),
-              );
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting && medicineRows.isEmpty) {
+                return const LinearProgressIndicator();
+              }
+              if (snapshot.hasError) {
+                return Text('ဆေးစာရင်း ဖတ်မရပါ: ${snapshot.error}');
+              }
+              if (snapshot.hasData) medicineRows = snapshot.data!;
+              final query = medicineSearch.text.trim().toLowerCase();
+              final filtered = medicineRows.where((p) =>
+                (p['name'] ?? '').toString().toLowerCase().contains(query) ||
+                (p['barcode'] ?? '').toString().toLowerCase().contains(query)
+              ).toList();
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                TextField(
+                  controller: medicineSearch,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'ဆေးအမည်ရှာရန်',
+                    hintText: 'ဆေးနာမည် သို့မဟုတ် Barcode ရိုက်ရှာပါ',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: medicineSearch.text.isEmpty ? null : IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () { medicineSearch.clear(); setState(() {}); },
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  value: filtered.any((p) => p['id'] == productId) ? productId : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'ဆေးရွေးရန်', border: OutlineInputBorder()),
+                  items: filtered.map((p) => DropdownMenuItem<int>(
+                    value: p['id'] as int,
+                    child: Text('${p['name']} (လက်ကျန် ${p['qty']})', overflow: TextOverflow.ellipsis),
+                  )).toList(),
+                  onChanged: (v) => setState(() => productId = v),
+                ),
+                if (filtered.isEmpty)
+                  const Padding(padding: EdgeInsets.only(top: 8), child: Text('ရှာတွေ့သော ဆေးမရှိပါ')),
+                if (filtered.isNotEmpty)
+                  Padding(padding: const EdgeInsets.only(top: 6), child: Text('တွေ့ရှိသောဆေး ${filtered.length} မျိုး')),
+              ]);
             },
           ),
           const SizedBox(height: 12),
