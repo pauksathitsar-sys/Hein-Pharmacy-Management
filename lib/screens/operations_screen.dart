@@ -65,6 +65,17 @@ class _OperationsScreenState extends State<OperationsScreen> {
     }
   }
 
+  double? parseNumber(dynamic value) {
+    if (value == null) return null;
+    var raw = value.toString().trim();
+    const burmese = '၀၁၂၃၄၅၆၇၈၉';
+    for (var i = 0; i < burmese.length; i++) {
+      raw = raw.replaceAll(burmese[i], '$i');
+    }
+    raw = raw.replaceAll(',', '').replaceAll(' ', '');
+    return double.tryParse(raw);
+  }
+
   Future<void> importWorkbook() async {
     try {
       final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx'], withData: true);
@@ -80,21 +91,23 @@ class _OperationsScreenState extends State<OperationsScreen> {
           String cell(int i) => row[i]?.value?.toString().trim() ?? '';
           final medicine = cell(1);
           if (medicine.isEmpty || !seen.add(medicine.toLowerCase())) continue;
-          double? number(int i) => double.tryParse(cell(i).replaceAll(',', ''));
+          final currentQty = parseNumber(row[6]?.value);
+          final openingQty = parseNumber(row[5]?.value);
           rows.add({
             'name': medicine,
-            'cost': number(2),
-            'price': number(3),
-            'qty': number(6) ?? 0,
+            'cost': parseNumber(row[2]?.value),
+            'price': parseNumber(row[3]?.value),
+            // Prefer current balance; fall back to opening stock if the balance cell is blank/zero.
+            'qty': (currentQty != null && currentQty > 0) ? currentQty : (openingQty ?? currentQty ?? 0),
             'expiry': expiryText(row[8]?.value),
-            'min': number(10) ?? 0,
+            'min': parseNumber(row[10]?.value) ?? 0,
             'supplier': cell(11).isEmpty ? null : cell(11),
           });
         }
       }
       final count = await DatabaseHelper.instance.importCatalogue(rows);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ဆေးစာရင်း $count မျိုး ထည့်သွင်းပြီးပါပြီ။ ထပ်နေသောဆေးများကို ကျော်ထားသည်။')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ဆေးစာရင်း $count မျိုးကို စစ်ဆေး/ပြင်ဆင်ပြီးပါပြီ။ လက်ကျန်ရှိပြီးသားဆေးများကို မပြောင်းထားပါ။')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel Import မအောင်မြင်ပါ: $e')));
     }
