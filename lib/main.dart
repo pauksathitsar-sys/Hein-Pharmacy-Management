@@ -31,12 +31,13 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   String search = '';
   String t(String mm, String en) => english ? en : mm;
 
-  void openMenu(String route) {
+  Future<void> openMenu(String route) async {
     if (route == 'Expiry') {
       setState(() => tab = 2);
       return;
     }
-    Navigator.push(context, MaterialPageRoute(builder: (_) => OperationsScreen(mode: route)));
+    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => OperationsScreen(mode: route)));
+    if (mounted && changed == true) setState(() {});
   }
 
   @override
