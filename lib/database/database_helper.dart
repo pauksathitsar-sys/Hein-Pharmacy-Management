@@ -29,6 +29,7 @@ class DatabaseHelper {
           await db.execute('ALTER TABLE sales ADD COLUMN receipt_number TEXT');
           await db.execute('ALTER TABLE sales ADD COLUMN profit REAL NOT NULL DEFAULT 0');
           await db.execute('CREATE TABLE IF NOT EXISTS purchase_headers(id INTEGER PRIMARY KEY AUTOINCREMENT,supplier TEXT,created_at TEXT NOT NULL,total REAL NOT NULL DEFAULT 0)');
+          await db.execute('CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY AUTOINCREMENT,purchase_id INTEGER NOT NULL REFERENCES purchase_headers(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,cost REAL NOT NULL)');
           await db.execute('CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category TEXT NOT NULL,amount REAL NOT NULL,description TEXT,created_at TEXT NOT NULL)');
           await db.execute('CREATE TABLE IF NOT EXISTS stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,batch_id INTEGER,kind TEXT NOT NULL,qty REAL NOT NULL,created_at TEXT NOT NULL)');
         }
@@ -114,7 +115,16 @@ class DatabaseHelper {
   Future<Map<String, double>> report() async {
     final db = await database;
     final rows = await db.rawQuery("SELECT COALESCE(SUM(total),0) AS sales,COALESCE(SUM(profit),0) AS profit FROM sales WHERE date(created_at)=date('now')");
+    final month = await db.rawQuery("SELECT COALESCE(SUM(total),0) AS sales,COALESCE(SUM(profit),0) AS profit FROM sales WHERE strftime('%Y-%m',created_at)=strftime('%Y-%m','now')");
     final expenses = await db.rawQuery("SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(created_at)=date('now')");
-    return {'sales': (rows.first['sales'] as num).toDouble(), 'profit': (rows.first['profit'] as num).toDouble(), 'expenses': (expenses.first['total'] as num).toDouble()};
+    final monthExpenses = await db.rawQuery("SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE strftime('%Y-%m',created_at)=strftime('%Y-%m','now')");
+    return {
+      'sales': (rows.first['sales'] as num).toDouble(),
+      'profit': (rows.first['profit'] as num).toDouble(),
+      'expenses': (expenses.first['total'] as num).toDouble(),
+      'monthSales': (month.first['sales'] as num).toDouble(),
+      'monthProfit': (month.first['profit'] as num).toDouble(),
+      'monthExpenses': (monthExpenses.first['total'] as num).toDouble(),
+    };
   }
 }
