@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:excel/excel.dart';
+import 'package:file_picker/file_picker.dart';
 import 'database/database_helper.dart';
 import 'screens/operations_screen.dart';
 
@@ -147,22 +149,22 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       child: Padding(
         padding: const EdgeInsets.all(15),
         child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Row(children: [
-          Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13, height: 1.2))),
-          const SizedBox(width: 6),
-          Icon(icon, color: const Color(0xFFD7E9E4), size: 23),
-        ]),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(value, maxLines: 1, style: const TextStyle(
-            color: Colors.white, fontSize: 27, fontWeight: FontWeight.bold)),
-        ),
-      ],
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(children: [
+              Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13, height: 1.2))),
+              const SizedBox(width: 6),
+              Icon(icon, color: const Color(0xFFD7E9E4), size: 23),
+            ]),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(value, maxLines: 1, style: const TextStyle(
+                color: Colors.white, fontSize: 27, fontWeight: FontWeight.bold)),
+            ),
+          ],
         ),
       ),
     ),
@@ -182,6 +184,60 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       ),
     ),
   );
+
+  int? _daysUntilExpiry(Object? value) {
+    final date = DateTime.tryParse((value ?? '').toString());
+    if (date == null) return null;
+    final now = DateTime.now();
+    return DateTime(date.year, date.month, date.day)
+        .difference(DateTime(now.year, now.month, now.day)).inDays;
+  }
+
+  Future<void> _exportAlerts(List<Map<String, Object?>> rows) async {
+    try {
+      final workbook = Excel.createExcel();
+      final sheet = workbook['Alerts'];
+      final lowOnly = alertFilter == 'Low stock';
+      if (lowOnly) {
+        sheet.appendRow([
+          TextCellValue('ဆေးအမည်'), TextCellValue('လက်ကျန်အရေအတွက်'),
+          TextCellValue('သတ်မှတ်အနည်းဆုံးလက်ကျန်'),
+        ]);
+      } else {
+        sheet.appendRow([
+          TextCellValue('ဆေးအမည်'), TextCellValue('သက်တမ်းကုန်ရက်'),
+          TextCellValue('ကျန်ရက်'), TextCellValue('လက်ကျန်အရေအတွက်'),
+          TextCellValue('အခြေအနေ'),
+        ]);
+      }
+      for (final row in rows) {
+        if (lowOnly) {
+          sheet.appendRow([
+            TextCellValue('${row['name']}'),
+            DoubleCellValue((row['qty'] as num?)?.toDouble() ?? 0),
+            DoubleCellValue((row['min_stock'] as num?)?.toDouble() ?? 0),
+          ]);
+        } else {
+          final days = _daysUntilExpiry(row['expiry_date']);
+          sheet.appendRow([
+            TextCellValue('${row['name']}'),
+            TextCellValue('${row['expiry_date'] ?? ''}'),
+            days == null ? TextCellValue('-') : IntCellValue(days),
+            DoubleCellValue((row['qty'] as num?)?.toDouble() ?? 0),
+            TextCellValue(days == null ? 'ရက်စွဲမမှန်' : days < 0 ? 'သက်တမ်းကုန်ပြီး' : days == 0 ? 'ယနေ့ကုန်မည်' : 'သက်တမ်းမကုန်သေး'),
+          ]);
+        }
+      }
+      final bytes = workbook.encode();
+      if (bytes == null) throw Exception('Excel ဖိုင်ဖန်တီးမရပါ');
+      final fileName = lowOnly ? 'Hein_Low_Stock.xlsx' : alertFilter == 'Expiry:' ? 'Hein_Expiry_Alerts.xlsx' : 'Hein_All_Alerts.xlsx';
+      final path = await FilePicker.platform.saveFile(fileName: fileName, bytes: bytes);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(path == null ? 'ဖိုင်သိမ်းခြင်း ပယ်ဖျက်လိုက်သည်' : 'Excel ဖိုင် သိမ်းပြီးပါပြီ')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel ထုတ်မရပါ: $e')));
+    }
+  }
 
   Widget _medicines() => Column(children: [
     Padding(padding: const EdgeInsets.all(12), child: TextField(
@@ -210,12 +266,45 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           ? allAlerts
           : allAlerts.where((a) => alertFilter == 'Low stock'
               ? a['type'] == 'Low stock'
-              : (a['type'] ?? '').toString().startsWith('Expiry:')).toList();
-      if (visibleAlerts.isEmpty) return Center(child: Text(t('သတိပေးချက် မရှိပါ', 'No alerts')));
-      return ListView(children: visibleAlerts.map((a) => ListTile(
-        leading: const Icon(Icons.warning, color: Colors.orange),
-        title: Text('${a['name']}'), subtitle: Text('${a['type']}'),
-      )).toList());
+              : a['type'] == 'Expiry:').toList();
+      final lowOnly = alertFilter == 'Low stock';
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(lowOnly ? 'လက်ကျန်နည်းစာရင်း' : alertFilter == 'Expiry:' ? 'သက်တမ်းကုန်စာရင်း' : 'သတိပေးချက်စာရင်း'),
+          actions: [
+            IconButton(
+              tooltip: 'Excel ထုတ်ရန်',
+              onPressed: visibleAlerts.isEmpty ? null : () => _exportAlerts(visibleAlerts),
+              icon: const Icon(Icons.file_download_outlined),
+            ),
+          ],
+        ),
+        body: visibleAlerts.isEmpty
+            ? Center(child: Text(t('သတိပေးချက် မရှိပါ', 'No alerts')))
+            : ListView.builder(
+                itemCount: visibleAlerts.length,
+                itemBuilder: (context, index) {
+                  final a = visibleAlerts[index];
+                  if (a['type'] == 'Low stock') {
+                    final qty = (a['qty'] as num?)?.toDouble() ?? 0;
+                    final min = (a['min_stock'] as num?)?.toDouble() ?? 0;
+                    return ListTile(
+                      leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                      title: Text('${a['name']}'),
+                      subtitle: Text('လက်ကျန်: ${qty.toStringAsFixed(qty % 1 == 0 ? 0 : 2)} ခု  |  သတ်မှတ်အနည်းဆုံး: ${min.toStringAsFixed(min % 1 == 0 ? 0 : 2)} ခု'),
+                    );
+                  }
+                  final days = _daysUntilExpiry(a['expiry_date']);
+                  final dayText = days == null ? 'ရက်စွဲမမှန်' : days < 0 ? 'သက်တမ်းကုန်ပြီး ${-days} ရက်' : days == 0 ? 'ယနေ့ သက်တမ်းကုန်မည်' : 'ကျန်ရက်: $days ရက်';
+                  return ListTile(
+                    leading: Icon(Icons.event_busy_outlined, color: days != null && days < 0 ? Colors.red : Colors.orange),
+                    title: Text('${a['name']}'),
+                    subtitle: Text('သက်တမ်းကုန်ရက်: ${a['expiry_date']}\n$dayText  |  လက်ကျန်: ${a['qty']} ခု'),
+                    isThreeLine: true,
+                  );
+                },
+              ),
+      );
     },
   );
 }
