@@ -130,6 +130,7 @@ class DatabaseHelper {
   }
 
   Future<void> receiveStock({required int productId, required double qty, required double cost, required double price, String? expiry, String? supplier}) async {
+    if (qty <= 0 || cost < 0 || price < 0) throw Exception('ဝယ်ယူသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
     final db = await database;
     await db.transaction((txn) async {
       final batchId = await txn.insert('batches', {'product_id': productId, 'buying_cost': cost, 'selling_price': price, 'qty': qty, 'expiry_date': expiry, 'supplier': supplier});
@@ -141,6 +142,7 @@ class DatabaseHelper {
   }
 
   Future<Map<String, Object?>> sell({required int productId, required double qty, required double price}) async {
+    if (qty <= 0 || price < 0) throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
     final db = await database;
     return db.transaction((txn) async {
       final batches = await txn.query('batches', where: 'product_id=? AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
