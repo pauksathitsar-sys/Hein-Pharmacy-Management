@@ -11,7 +11,7 @@ class HeinPharmacyApp extends StatelessWidget {
   const HeinPharmacyApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Hein Pharmacy',
+    title: 'Hein ဆေးဆိုင်',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: const Color(0xFFF8FAF9), colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF103F36))),
     home: const PharmacyHome(),
@@ -74,8 +74,11 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(children: [
-                  const Expanded(child: Text('My Pharmacy', style: TextStyle(color: Colors.white, fontSize: 29, fontWeight: FontWeight.w700))),
-                  IconButton(onPressed: () {}, icon: const Icon(Icons.medication_outlined, color: Colors.white, size: 34)),
+                  const Expanded(child: Text('Hein ဆေးဆိုင်', style: TextStyle(color: Colors.white, fontSize: 29, fontWeight: FontWeight.w700))),
+                  TextButton(
+                    onPressed: () => setState(() => english = !english),
+                    child: Text(english ? 'မြန်မာ' : 'English', style: const TextStyle(color: Colors.white, fontSize: 15)),
+                  ),
                 ]),
                 const SizedBox(height: 8),
                 Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFFD0E3DE), fontSize: 16)),
@@ -84,7 +87,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                 const SizedBox(height: 22),
                 GridView.count(
                   crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                  crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.55,
+                  crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.20,
                   children: [
                     _statCard("Today's Sales", '0 MMK', Icons.point_of_sale_outlined),
                     _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined),
@@ -124,11 +127,24 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   Widget _statCard(String label, String value, IconData icon) => Container(
     padding: const EdgeInsets.all(15),
     decoration: BoxDecoration(color: const Color(0xFF28594F), borderRadius: BorderRadius.circular(22)),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-      Icon(icon, color: const Color(0xFFD7E9E4), size: 25),
-      Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.bold)),
-      Flexible(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13))),
-    ]),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Row(children: [
+          Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13, height: 1.2))),
+          const SizedBox(width: 6),
+          Icon(icon, color: const Color(0xFFD7E9E4), size: 23),
+        ]),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(value, maxLines: 1, style: const TextStyle(
+            color: Colors.white, fontSize: 27, fontWeight: FontWeight.bold)),
+        ),
+      ],
+    ),
   );
 
   Widget _menuTile(String label, IconData icon, String route) => Material(
