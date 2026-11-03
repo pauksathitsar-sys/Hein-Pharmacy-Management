@@ -63,6 +63,36 @@ class DatabaseHelper {
     return db.rawQuery("SELECT p.name, 'Expiry: '||b.expiry_date AS type FROM batches b JOIN products p ON p.id=b.product_id WHERE b.qty>0 AND b.expiry_date IS NOT NULL AND date(b.expiry_date)<=date('now','+90 days') UNION ALL SELECT p.name, 'Low stock' FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock");
   }
 
+  Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
+    final db = await database;
+    var added = 0;
+    await db.transaction((txn) async {
+      for (final row in rows) {
+        final name = (row['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        final key = name.toLowerCase();
+        final productId = await txn.insert('products', {
+          'name': name,
+          'name_key': key,
+          'barcode': row['barcode'],
+          'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        if (productId == 0) continue;
+        final qty = (row['qty'] as num?)?.toDouble() ?? 0;
+        await txn.insert('batches', {
+          'product_id': productId,
+          'buying_cost': (row['cost'] as num?)?.toDouble(),
+          'selling_price': (row['price'] as num?)?.toDouble(),
+          'qty': qty < 0 ? 0 : qty,
+          'expiry_date': row['expiry'],
+          'supplier': row['supplier'],
+        });
+        added++;
+      }
+    });
+    return added;
+  }
+
   Future<int> addProduct({required String name, String? barcode, double minStock = 0}) async {
     final db = await database;
     final key = name.trim().toLowerCase();
