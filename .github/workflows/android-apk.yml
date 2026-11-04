@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [android]
+    branches: [android, cloud-sync]
 concurrency:
   group: android-apk-${{ github.ref }}
   cancel-in-progress: true
