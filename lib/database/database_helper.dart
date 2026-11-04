@@ -243,9 +243,9 @@ class DatabaseHelper {
     // Never overwrite the only copy: retain a timestamped backup first.
     final safetyBackup = await createBackup();
     const deleteOrder = <String>[
-      'sale_items', 'purchase_items', 'stock_movements', 'batches',
+      'sale_items', 'purchase_items', 'stock_movements', 'stock_adjustments', 'batches',
       'sales', 'purchase_headers', 'expenses', 'suppliers', 'products',
-      'users', 'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes', 'stock_adjustments',
+      'users', 'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes',
     ];
     const insertOrder = <String>[
       'products', 'suppliers', 'batches', 'purchase_headers',
