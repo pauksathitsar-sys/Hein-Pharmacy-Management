@@ -123,7 +123,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               const SizedBox(height: 16),
               GridView.count(
                 crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.98,
+                crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.82,
                 children: [
                   _menuTile(t('ဆေးစာရင်း', 'Medicines'), Icons.medication_outlined, 'Medicines'),
                   _menuTile(t('အရောင်း', 'Sales'), Icons.shopping_cart_outlined, 'Sales'),
@@ -178,10 +178,10 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     child: InkWell(
       borderRadius: BorderRadius.circular(20), onTap: () => openMenu(route),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 9),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 31, color: Colors.black87),
-          const SizedBox(height: 10),
+          Icon(icon, size: 29, color: Colors.black87),
+          const SizedBox(height: 7),
           Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
         ]),
       ),
