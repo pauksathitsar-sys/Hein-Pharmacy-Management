@@ -4,6 +4,7 @@ import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import '../database/database_helper.dart';
 import 'barcode_scanner_screen.dart';
+import 'medicine_qr_codes_screen.dart';
 
 class OperationsScreen extends StatefulWidget {
   final String mode;
@@ -249,7 +250,11 @@ class _OperationsScreenState extends State<OperationsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(count == 0
           ? 'Barcode မရှိသော ဆေး မတွေ့ပါ။'
-          : 'ဆေး $count မျိုးအတွက် HEIN Code ထုတ်ပေးပြီးပါပြီ။ နောက်တစ်ဆင့်တွင် QR Label ထုတ်နိုင်ပါမည်။')),
+          : 'ဆေး $count မျိုးအတွက် HEIN Code ထုတ်ပေးပြီးပါပြီ။ QR စာရင်းကို ဖွင့်နေပါသည်။')),
+      );
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const MedicineQrCodesScreen()),
       );
     } catch (e) {
       if (mounted) {
