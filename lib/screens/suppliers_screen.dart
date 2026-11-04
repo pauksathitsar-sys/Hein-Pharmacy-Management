@@ -55,10 +55,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     );
     if (result == true) {
       try {
-        if (supplier == null) {
+        final supplierId = (supplier?['id'] as num?)?.toInt() ?? 0;
+        if (supplier == null || supplierId == 0) {
+          // Historical supplier found in a batch/purchase row but missing
+          // from the supplier master: create its editable directory record.
           await DatabaseHelper.instance.addSupplier(name: name.text, phone: phone.text, address: address.text, note: note.text);
         } else {
-          await DatabaseHelper.instance.updateSupplier(id: supplier['id'] as int, name: name.text, phone: phone.text, address: address.text, note: note.text);
+          await DatabaseHelper.instance.updateSupplier(id: supplierId, name: name.text, phone: phone.text, address: address.text, note: note.text);
         }
         if (mounted) {
           setState(refresh);
