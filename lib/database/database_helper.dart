@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
 
 class DatabaseHelper {
   DatabaseHelper._();
@@ -11,7 +12,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 5,
+    _db = await openDatabase(path, version: 6,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -45,6 +46,9 @@ class DatabaseHelper {
           await db.execute("INSERT OR IGNORE INTO suppliers(name) SELECT DISTINCT TRIM(supplier) FROM batches WHERE supplier IS NOT NULL AND TRIM(supplier)<>''");
           await db.execute("INSERT OR IGNORE INTO suppliers(name) SELECT DISTINCT TRIM(supplier) FROM purchase_headers WHERE supplier IS NOT NULL AND TRIM(supplier)<>''");
         }
+        if (oldVersion < 6) {
+          await _ensureCloudSyncSchema(db);
+        }
       });
     return _db!;
   }
@@ -54,6 +58,84 @@ class DatabaseHelper {
     await db.execute('CREATE TABLE purchase_items(id INTEGER PRIMARY KEY AUTOINCREMENT,purchase_id INTEGER NOT NULL REFERENCES purchase_headers(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,cost REAL NOT NULL)');
     await db.execute('CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category TEXT NOT NULL,amount REAL NOT NULL,description TEXT,created_at TEXT NOT NULL)');
     await db.execute('CREATE TABLE stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,batch_id INTEGER,kind TEXT NOT NULL,qty REAL NOT NULL,created_at TEXT NOT NULL)');
+  }
+
+
+  /// Adds stable cross-device identity and local sync bookkeeping without
+  /// changing any pharmacy transaction or stock calculation.
+  Future<void> _ensureCloudSyncSchema(Database db) async {
+    const uuid = Uuid();
+    const tables = [
+      'products', 'batches', 'purchase_headers', 'purchase_items',
+      'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses',
+    ];
+    for (final table in tables) {
+      final info = await db.rawQuery('PRAGMA table_info($table)');
+      final columns = info.map((row) => row['name'] as String).toSet();
+      if (info.isEmpty) continue;
+      if (!columns.contains('cloud_uuid')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN cloud_uuid TEXT');
+      }
+      if (!columns.contains('sync_version')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN sync_version INTEGER NOT NULL DEFAULT 1');
+      }
+      if (!columns.contains('sync_status')) {
+        await db.execute("ALTER TABLE $table ADD COLUMN sync_status TEXT NOT NULL DEFAULT 'local'");
+      }
+      if (!columns.contains('sync_updated_at')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN sync_updated_at TEXT');
+      }
+      if (!columns.contains('deleted_at')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN deleted_at TEXT');
+      }
+      final rows = await db.query(table, columns: ['id', 'cloud_uuid']);
+      for (final row in rows) {
+        final current = (row['cloud_uuid'] ?? '').toString();
+        if (current.isEmpty) {
+          await db.update(table, {
+            'cloud_uuid': uuid.v4(),
+            'sync_updated_at': DateTime.now().toUtc().toIso8601String(),
+          }, where: 'id=?', whereArgs: [row['id']]);
+        }
+      }
+      await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_cloud_uuid ON $table(cloud_uuid)');
+    }
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_uuid TEXT NOT NULL UNIQUE,
+        entity_type TEXT NOT NULL,
+        entity_uuid TEXT NOT NULL,
+        operation TEXT NOT NULL CHECK(operation IN ('upsert','delete')),
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK(status IN ('pending','in_progress','synced','conflict','failed'))
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_sync_outbox_status_created ON sync_outbox(status, created_at)');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_conflicts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_uuid TEXT NOT NULL UNIQUE,
+        entity_type TEXT NOT NULL,
+        entity_uuid TEXT NOT NULL,
+        local_payload TEXT NOT NULL,
+        server_payload TEXT,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      )
+    ''');
   }
 
   Future<Map<String, int>> summary() async {
