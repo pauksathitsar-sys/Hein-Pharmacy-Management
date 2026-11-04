@@ -11,7 +11,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 4,
+    _db = await openDatabase(path, version: 5,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -39,7 +39,9 @@ class DatabaseHelper {
           await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_source_key ON batches(source_key)');
         }
         if (oldVersion < 4) {
-          await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await db.execute('CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        }
+        if (oldVersion < 5) {
           await db.execute("INSERT OR IGNORE INTO suppliers(name) SELECT DISTINCT TRIM(supplier) FROM batches WHERE supplier IS NOT NULL AND TRIM(supplier)<>''");
           await db.execute("INSERT OR IGNORE INTO suppliers(name) SELECT DISTINCT TRIM(supplier) FROM purchase_headers WHERE supplier IS NOT NULL AND TRIM(supplier)<>''");
         }
@@ -111,6 +113,10 @@ class DatabaseHelper {
             : existing.first['id'] as int;
         if (existing.isNotEmpty) {
           await txn.update('products', {'min_stock': (row['min'] as num?)?.toDouble() ?? 0}, where: 'id=?', whereArgs: [productId]);
+        }
+        final supplierName = (row['supplier'] ?? '').toString().trim();
+        if (supplierName.isNotEmpty) {
+          await txn.insert('suppliers', {'name': supplierName}, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
         final sourceKey = (row['source_key'] ?? '').toString();
         if (sourceKey.isEmpty) continue;
