@@ -180,6 +180,82 @@ class DatabaseHelper {
     return file;
   }
 
+  /// Restores a version-1 backup after validating its complete table set.
+  /// A fresh safety backup is written before any live rows are replaced.
+  Future<File> restoreBackup(File backupFile) async {
+    final decoded = jsonDecode(await backupFile.readAsString());
+    if (decoded is! Map<String, dynamic> ||
+        decoded['format'] != 'hein-pharmacy-backup' ||
+        decoded['format_version'] != 1 ||
+        decoded['database_version'] != 6 ||
+        decoded['tables'] is! Map<String, dynamic>) {
+      throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
+    }
+
+    const requiredTables = <String>[
+      'products', 'batches', 'purchase_headers', 'purchase_items',
+      'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses',
+      'users', 'sync_outbox', 'sync_state', 'sync_conflicts',
+    ];
+    final tables = Map<String, dynamic>.from(decoded['tables'] as Map);
+    for (final table in requiredTables) {
+      final rows = tables[table];
+      if (rows is! List) {
+        throw FormatException('Backup ထဲတွင် $table စာရင်း မပြည့်စုံပါ');
+      }
+      for (final row in rows) {
+        if (row is! Map) {
+          throw FormatException('$table ထဲရှိ မှတ်တမ်းပုံစံ မမှန်ပါ');
+        }
+      }
+    }
+
+    final db = await database;
+    // Validate every incoming column against the installed schema before
+    // making a safety copy or touching the current pharmacy data.
+    for (final table in requiredTables) {
+      final info = await db.rawQuery('PRAGMA table_info($table)');
+      if (info.isEmpty) {
+        throw StateError('လက်ရှိ Database တွင် $table table မရှိပါ');
+      }
+      final columns = info.map((row) => row['name'] as String).toSet();
+      for (final rawRow in tables[table] as List) {
+        final row = Map<String, Object?>.from(rawRow as Map);
+        final unknown = row.keys.where((key) => !columns.contains(key));
+        if (unknown.isNotEmpty) {
+          throw FormatException('$table တွင် မသိသော Column ပါဝင်နေသည်: ${unknown.join(', ')}');
+        }
+      }
+    }
+
+    // Never overwrite the only copy: retain a timestamped backup first.
+    final safetyBackup = await createBackup();
+    const deleteOrder = <String>[
+      'sale_items', 'purchase_items', 'stock_movements', 'batches',
+      'sales', 'purchase_headers', 'expenses', 'suppliers', 'products',
+      'users', 'sync_outbox', 'sync_state', 'sync_conflicts',
+    ];
+    const insertOrder = <String>[
+      'products', 'suppliers', 'batches', 'purchase_headers',
+      'purchase_items', 'sales', 'sale_items', 'expenses',
+      'stock_movements', 'users', 'sync_outbox', 'sync_state',
+      'sync_conflicts',
+    ];
+
+    await db.transaction((txn) async {
+      for (final table in deleteOrder) {
+        await txn.delete(table);
+      }
+      for (final table in insertOrder) {
+        for (final rawRow in tables[table] as List) {
+          final row = Map<String, Object?>.from(rawRow as Map);
+          await txn.insert(table, row);
+        }
+      }
+    }, exclusive: true);
+    return safetyBackup;
+  }
+
   Future<Map<String, int>> summary() async {
     final db = await database;
     final products = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
