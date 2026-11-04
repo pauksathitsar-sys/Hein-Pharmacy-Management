@@ -7,7 +7,7 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'purchase_headers','purchase_items','sales','sale_items',
+    'batches','purchase_headers','purchase_items','sales','sale_items',
     'stock_movements','sync_operations'
   ] loop
     execute format('drop policy if exists %I on public.%I', t || '_member_insert', t);
