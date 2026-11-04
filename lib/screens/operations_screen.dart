@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import '../database/database_helper.dart';
@@ -233,7 +234,39 @@ class _OperationsScreenState extends State<OperationsScreen> {
     try {
       if (widget.mode == 'Medicines') {
         if (name.text.trim().isEmpty) throw Exception('ဆေးအမည် ဖြည့်ပါ');
-        await DatabaseHelper.instance.addProduct(name: name.text, barcode: barcode.text, minStock: double.tryParse(minStock.text) ?? 0);
+        final needsGeneratedCode = barcode.text.trim().isEmpty;
+        final newProductId = await DatabaseHelper.instance.addProduct(
+          name: name.text,
+          barcode: barcode.text,
+          minStock: double.tryParse(minStock.text) ?? 0,
+          generateBarcodeIfMissing: true,
+        );
+        if (needsGeneratedCode && mounted) {
+          final savedRows = await DatabaseHelper.instance.products('');
+          final savedProduct = savedRows.firstWhere((row) => row['id'] == newProductId);
+          final generatedCode = savedProduct['barcode']?.toString() ?? '';
+          if (generatedCode.isNotEmpty) {
+            await showDialog<void>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: const Text('ဆေးအတွက် ကိုယ်ပိုင် QR Code'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    QrImageView(data: generatedCode, version: QrVersions.auto, size: 220),
+                    const SizedBox(height: 12),
+                    SelectableText(generatedCode, textAlign: TextAlign.center),
+                    const SizedBox(height: 8),
+                    const Text('ဒီ QR Code ကို သိမ်းထားပါ။ နောက်တစ်ကြိမ် Scan လုပ်လျှင် ဒီဆေးကို ရှာတွေ့ပါမယ်။', textAlign: TextAlign.center),
+                  ],
+                ),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('ပြီးပါပြီ')),
+                ],
+              ),
+            );
+          }
+        }
       } else if (widget.mode == 'Purchases') {
         if (productId == null) throw Exception('ဆေးရွေးပါ');
         final purchaseQty = double.parse(qty.text);
