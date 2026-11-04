@@ -24,6 +24,8 @@ class DatabaseHelper {
         await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
         await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
+        // Fresh installs also need the sync metadata tables and stable IDs.
+        await _ensureCloudSyncSchema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
