@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import '../database/database_helper.dart';
+import 'barcode_scanner_screen.dart';
 
 class OperationsScreen extends StatefulWidget {
   final String mode;
@@ -178,6 +179,54 @@ class _OperationsScreenState extends State<OperationsScreen> {
     }
   }
 
+
+  Future<void> scanBarcode({required bool medicineRegistration}) async {
+    final value = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
+    );
+    if (!mounted || value == null || value.trim().isEmpty) return;
+    final scanned = value.trim();
+    if (medicineRegistration) {
+      setState(() => barcode.text = scanned);
+      return;
+    }
+
+    final rows = await DatabaseHelper.instance.products(scanned);
+    if (!mounted) return;
+    final matches = rows.where((row) => (row['barcode'] ?? '').toString().trim() == scanned).toList();
+    if (matches.length == 1) {
+      final selected = matches.first;
+      setState(() {
+        medicineRows = [
+          ...medicineRows.where((row) => row['id'] != selected['id']),
+          selected,
+        ];
+        productId = selected['id'] as int;
+        medicineSearch.text = scanned;
+        if (widget.mode == 'Sales') {
+          final sellingPrice = (selected['price'] as num?)?.toDouble() ?? 0;
+          price.text = sellingPrice > 0
+              ? sellingPrice.toStringAsFixed(sellingPrice % 1 == 0 ? 0 : 2)
+              : '';
+        }
+      });
+    } else if (matches.length > 1) {
+      setState(() => medicineSearch.text = scanned);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ဒီ Barcode နဲ့ ဆေးအမျိုးအစား အများကြီးတွေ့ပါတယ်။ စာရင်းမှ ရွေးပါ။')),
+      );
+    } else {
+      setState(() {
+        productId = null;
+        medicineSearch.text = scanned;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ဒီ Barcode ကို ဆေးစာရင်းမှာ မတွေ့ပါ။ အရင် ဆေးစာရင်းထဲ ထည့်ပါ။')),
+      );
+    }
+  }
+
   Future<void> save() async {
     if (busy) return;
     setState(() => busy = true);
@@ -230,7 +279,18 @@ class _OperationsScreenState extends State<OperationsScreen> {
           OutlinedButton.icon(onPressed: importWorkbook, icon: const Icon(Icons.file_upload_outlined), label: const Text('Excel မှ ဆေးစာရင်း Import လုပ်ရန်')),
           const SizedBox(height: 12),
           field(name, 'ဆေးအမည် *'),
-          field(barcode, 'Barcode (ရှိလျှင်)'),
+          Row(children: [
+            Expanded(child: field(barcode, 'Barcode / QR နံပါတ်')),
+            const SizedBox(width: 8),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: IconButton.filledTonal(
+                tooltip: 'Barcode / QR Scan',
+                onPressed: () => scanBarcode(medicineRegistration: true),
+                icon: const Icon(Icons.qr_code_scanner),
+              ),
+            ),
+          ]),
           field(minStock, 'အနည်းဆုံးလက်ကျန်', type: TextInputType.number),
         ] else if (widget.mode == 'Sales' || widget.mode == 'Purchases') ...[
           FutureBuilder<List<Map<String, Object?>>>(
@@ -256,13 +316,28 @@ class _OperationsScreenState extends State<OperationsScreen> {
                     labelText: 'ဆေးအမည်ရှာရန်',
                     hintText: 'ဆေးနာမည် သို့မဟုတ် Barcode ရိုက်ရှာပါ',
                     prefixIcon: const Icon(Icons.search),
-                    suffixIcon: medicineSearch.text.isEmpty ? null : IconButton(
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Barcode / QR Scan',
+                          onPressed: () => scanBarcode(medicineRegistration: false),
+                          icon: const Icon(Icons.qr_code_scanner),
+                        ),
+                        if (medicineSearch.text.isNotEmpty)
+                          IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () { medicineSearch.clear(); setState(() {}); },
+                          ),
+                      ],
+                    ),
+                    /*suffixIcon: medicineSearch.text.isEmpty ? null : IconButton(
                       icon: const Icon(Icons.clear),
                       onPressed: () { medicineSearch.clear(); setState(() {}); },
                     ),
                     border: const OutlineInputBorder(),
                   ),
-                ),
+                ),*/
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   value: filtered.any((p) => p['id'] == productId) ? productId : null,
