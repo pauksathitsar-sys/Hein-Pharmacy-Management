@@ -228,6 +228,36 @@ class _OperationsScreenState extends State<OperationsScreen> {
     }
   }
 
+  Future<void> generateCodesForExistingMedicines() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Barcode မရှိသော ဆေးများအတွက် QR Code ထုတ်မည်'),
+        content: const Text(
+          'လက်ရှိဆေးစာရင်းထဲက Barcode / QR မရှိသေးသော ဆေးတိုင်းအတွက် HEIN ကိုယ်ပိုင် Code တစ်ခုစီ ထုတ်ပေးပါမည်။ ဆေးအမည်၊ ဈေးနှုန်း၊ လက်ကျန်နှင့် သက်တမ်းရက်များကို မပြောင်းပါ။',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('မလုပ်တော့ပါ')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('ထုတ်ပေးမည်')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final count = await DatabaseHelper.instance.generateMissingMedicineCodes();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(count == 0
+          ? 'Barcode မရှိသော ဆေး မတွေ့ပါ။'
+          : 'ဆေး $count မျိုးအတွက် HEIN Code ထုတ်ပေးပြီးပါပြီ။ နောက်တစ်ဆင့်တွင် QR Label ထုတ်နိုင်ပါမည်။')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('QR Code ထုတ်မရပါ: $e')));
+      }
+    }
+  }
+
   Future<void> save() async {
     if (busy) return;
     setState(() => busy = true);
@@ -310,6 +340,12 @@ class _OperationsScreenState extends State<OperationsScreen> {
       body: ListView(padding: const EdgeInsets.all(18), children: [
         if (widget.mode == 'Medicines') ...[
           OutlinedButton.icon(onPressed: importWorkbook, icon: const Icon(Icons.file_upload_outlined), label: const Text('Excel မှ ဆေးစာရင်း Import လုပ်ရန်')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: generateCodesForExistingMedicines,
+            icon: const Icon(Icons.qr_code_2),
+            label: const Text('ရှိပြီးသား Barcode မရှိသော ဆေးများအတွက် Code ထုတ်ရန်'),
+          ),
           const SizedBox(height: 12),
           field(name, 'ဆေးအမည် *'),
           Row(children: [
