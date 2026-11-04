@@ -305,7 +305,7 @@ class DatabaseHelper {
         await txn.update(
           'products',
           {'barcode': code},
-          where: 'id = ? AND (barcode IS NULL OR TRIM(barcode) = '')',
+          where: "id = ? AND (barcode IS NULL OR TRIM(barcode) = '')",
           whereArgs: [row['id']],
         );
         updated++;
