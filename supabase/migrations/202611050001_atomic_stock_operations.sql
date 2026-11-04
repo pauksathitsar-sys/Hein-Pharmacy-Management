@@ -65,8 +65,8 @@ begin
 
   v_sale_id := (p_sale->>'id')::uuid;
   if exists (
-    select 1 from jsonb_array_elements(p_items) e
-    group by e->>'batch_id' having count(*) > 1
+    select 1 from jsonb_array_elements(p_items) as item(value)
+    group by value->>'batch_id' having count(*) > 1
   ) then
     raise exception 'duplicate_sale_batch' using errcode = '22023';
   end if;
