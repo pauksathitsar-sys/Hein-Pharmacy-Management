@@ -27,6 +27,33 @@ class _OperationsScreenState extends State<OperationsScreen> {
   List<Map<String, Object?>> medicineRows = [];
   bool busy = false;
 
+  double get saleTotal {
+    final q = double.tryParse(qty.text.trim()) ?? 0;
+    final p = double.tryParse(price.text.trim()) ?? 0;
+    return q * p;
+  }
+
+  Future<void> chooseExpiryDate() async {
+    final now = DateTime.now();
+    final parsed = DateTime.tryParse(expiry.text.trim());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: parsed ?? now,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+      helpText: 'သက်တမ်းကုန်ရက် ရွေးချယ်ပါ',
+      cancelText: 'မလုပ်တော့ပါ',
+      confirmText: 'ရွေးမည်',
+      builder: (context, child) => Theme(
+        data: Theme.of(context),
+        child: child!,
+      ),
+    );
+    if (picked != null) {
+      setState(() => expiry.text = '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}');
+    }
+  }
+
   @override
   void dispose() {
     for (final c in [name, barcode, minStock, qty, cost, price, expiry, supplier, category, amount, description, medicineSearch]) {
@@ -188,9 +215,9 @@ class _OperationsScreenState extends State<OperationsScreen> {
     }
   }
 
-  Widget field(TextEditingController c, String label, {TextInputType type = TextInputType.text}) => Padding(
+  Widget field(TextEditingController c, String label, {TextInputType type = TextInputType.text, ValueChanged<String>? onChanged}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
-    child: TextField(controller: c, keyboardType: type, decoration: InputDecoration(labelText: label, border: const OutlineInputBorder())),
+    child: TextField(controller: c, keyboardType: type, onChanged: onChanged, decoration: InputDecoration(labelText: label, border: const OutlineInputBorder())),
   );
 
   @override
@@ -264,11 +291,33 @@ class _OperationsScreenState extends State<OperationsScreen> {
             },
           ),
           const SizedBox(height: 12),
-          field(qty, 'အရေအတွက်', type: const TextInputType.numberWithOptions(decimal: true)),
+          field(qty, 'အရေအတွက်', type: const TextInputType.numberWithOptions(decimal: true), onChanged: widget.mode == 'Sales' ? (_) => setState(() {}) : null),
           if (widget.mode == 'Purchases') ...[
             field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number),
-            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number),
-            field(expiry, 'သက်တမ်းကုန်ရက် (YYYY-MM-DD)'),
+            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
+            Card(
+              color: Theme.of(context).colorScheme.primaryContainer,
+              child: ListTile(
+                leading: const Icon(Icons.calculate_outlined),
+                title: const Text('ရောင်းရငွေ စုစုပေါင်း'),
+                subtitle: Text('${qty.text.isEmpty ? '0' : qty.text} ခု × ${price.text.isEmpty ? '0' : price.text} MMK'),
+                trailing: Text('${saleTotal.toStringAsFixed(0)} MMK', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: TextField(
+                controller: expiry,
+                readOnly: true,
+                onTap: chooseExpiryDate,
+                decoration: const InputDecoration(
+                  labelText: 'သက်တမ်းကုန်ရက်',
+                  hintText: 'ရက်စွဲရွေးရန် နှိပ်ပါ',
+                  border: OutlineInputBorder(),
+                  suffixIcon: Icon(Icons.calendar_month_outlined),
+                ),
+              ),
+            ),
             field(supplier, 'Supplier'),
           ] else ...[
             if (productId != null)
