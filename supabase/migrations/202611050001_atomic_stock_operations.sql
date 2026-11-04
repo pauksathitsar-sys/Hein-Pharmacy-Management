@@ -64,6 +64,12 @@ begin
   end if;
 
   v_sale_id := (p_sale->>'id')::uuid;
+  if exists (
+    select 1 from jsonb_array_elements(p_items) e
+    group by e->>'batch_id' having count(*) > 1
+  ) then
+    raise exception 'duplicate_sale_batch' using errcode = '22023';
+  end if;
 
   -- Lock and validate every requested batch before changing any quantity.
   for v_item in select value from jsonb_array_elements(p_items)
@@ -204,7 +210,7 @@ begin
       v_batch_id,p_pharmacy_id,(v_item->>'product_id')::uuid,
       (v_item->>'cost')::numeric,(v_item->>'selling_price')::numeric,v_qty,
       nullif(v_item->>'expiry_date','')::date,
-      nullif(v_item->>'supplier_id','')::uuid,p_item_supplier_name(v_item),
+      nullif(v_item->>'supplier_id','')::uuid,nullif(v_item->>'supplier_name',''),
       nullif(v_item->>'source_key','')
     );
 
@@ -233,12 +239,6 @@ begin
   return v_result;
 end;
 $$;
-
--- Helper used only inside the purchase RPC.
-create or replace function public.p_item_supplier_name(p_item jsonb)
-returns text
-language sql immutable
-as $$ select nullif(p_item->>'supplier_name','') $$;
 
 revoke all on function public.record_pharmacy_sale(uuid,uuid,uuid,jsonb,jsonb) from public, anon;
 revoke all on function public.record_pharmacy_purchase(uuid,uuid,uuid,jsonb,jsonb) from public, anon;
