@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
@@ -138,6 +141,43 @@ class DatabaseHelper {
         resolved_at TEXT
       )
     ''');
+  }
+
+  /// Writes a consistent, portable JSON backup without modifying live data.
+  /// The file contains all pharmacy tables, including sync metadata and history.
+  Future<File> createBackup() async {
+    final db = await database;
+    const tables = [
+      'products', 'batches', 'purchase_headers', 'purchase_items',
+      'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses', 'users',
+      'sync_outbox', 'sync_state', 'sync_conflicts',
+    ];
+    final snapshot = <String, Object?>{
+      'format': 'hein-pharmacy-backup',
+      'format_version': 1,
+      'database_version': 6,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      'tables': <String, Object?>{},
+    };
+    final data = <String, Object?>{};
+    await db.transaction((txn) async {
+      for (final table in tables) {
+        final exists = await txn.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+          [table],
+        );
+        if (exists.isEmpty) continue;
+        data[table] = await txn.query(table);
+      }
+    }, exclusive: true);
+    snapshot['tables'] = data;
+    final directory = await getApplicationDocumentsDirectory();
+    final backupDir = Directory(p.join(directory.path, 'backups'));
+    if (!await backupDir.exists()) await backupDir.create(recursive: true);
+    final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(':', '-');
+    final file = File(p.join(backupDir.path, 'hein-pharmacy-$stamp.json'));
+    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(snapshot), flush: true);
+    return file;
   }
 
   Future<Map<String, int>> summary() async {
