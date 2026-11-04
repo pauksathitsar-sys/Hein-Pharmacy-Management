@@ -346,7 +346,25 @@ class DatabaseHelper {
   Future<int> addProduct({required String name, String? barcode, double minStock = 0}) async {
     final db = await database;
     final key = name.trim().toLowerCase();
-    return db.insert('products', {'name': name.trim(), 'name_key': key, 'barcode': barcode?.trim(), 'min_stock': minStock});
+    final cleanBarcode = barcode?.trim();
+    if (cleanBarcode != null && cleanBarcode.isNotEmpty) {
+      final duplicate = await db.query(
+        'products',
+        columns: ['id', 'name'],
+        where: 'barcode = ?',
+        whereArgs: [cleanBarcode],
+        limit: 1,
+      );
+      if (duplicate.isNotEmpty) {
+        throw Exception('ဒီ Barcode ကို ${duplicate.first['name']} ဆေးမှာ အသုံးပြုပြီးသားပါ');
+      }
+    }
+    return db.insert('products', {
+      'name': name.trim(),
+      'name_key': key,
+      'barcode': cleanBarcode == null || cleanBarcode.isEmpty ? null : cleanBarcode,
+      'min_stock': minStock,
+    });
   }
 
   Future<void> receiveStock({required int productId, required double qty, required double cost, required double price, String? expiry, String? supplier}) async {
