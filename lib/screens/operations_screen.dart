@@ -331,13 +331,9 @@ class _OperationsScreenState extends State<OperationsScreen> {
                           ),
                       ],
                     ),
-                    /*suffixIcon: medicineSearch.text.isEmpty ? null : IconButton(
-                      icon: const Icon(Icons.clear),
-                      onPressed: () { medicineSearch.clear(); setState(() {}); },
-                    ),
                     border: const OutlineInputBorder(),
                   ),
-                ),*/
+                ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   value: filtered.any((p) => p['id'] == productId) ? productId : null,
