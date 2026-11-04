@@ -276,6 +276,44 @@ class DatabaseHelper {
     return db.rawQuery('SELECT p.id,p.name,p.barcode,COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.name LIKE ? OR COALESCE(p.barcode,\'\') LIKE ? GROUP BY p.id ORDER BY p.name', ['%$q%', '%$q%']);
   }
 
+  /// Assigns stable internal IDs to existing medicines that have no barcode.
+  /// Runs in one local transaction and leaves medicine/stock/price records untouched.
+  Future<int> generateMissingMedicineCodes() async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'products',
+        columns: ['id'],
+        where: "barcode IS NULL OR TRIM(barcode) = ''",
+        orderBy: 'id ASC',
+      );
+      var updated = 0;
+      for (final row in rows) {
+        var code = '';
+        var exists = true;
+        while (exists) {
+          code = 'HEIN-${Uuid().v4().replaceAll('-', '').substring(0, 12).toUpperCase()}';
+          final matches = await txn.query(
+            'products',
+            columns: ['id'],
+            where: 'barcode = ?',
+            whereArgs: [code],
+            limit: 1,
+          );
+          exists = matches.isNotEmpty;
+        }
+        await txn.update(
+          'products',
+          {'barcode': code},
+          where: 'id = ? AND (barcode IS NULL OR TRIM(barcode) = '')',
+          whereArgs: [row['id']],
+        );
+        updated++;
+      }
+      return updated;
+    });
+  }
+
   Future<List<Map<String, Object?>>> alerts() async {
     final db = await database;
     return db.rawQuery("""
