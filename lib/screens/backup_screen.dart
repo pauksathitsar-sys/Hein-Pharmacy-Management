@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:excel/excel.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -39,6 +42,75 @@ class _BackupScreenState extends State<BackupScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Backup မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> exportAllDataToExcel() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final db = await DatabaseHelper.instance.database;
+      // Shareable workbook: business records only, never login credentials
+      // or internal synchronization queues.
+      const exports = <String, String>{
+        'products': 'ဆေးစာရင်း',
+        'batches': 'Stock Batch',
+        'suppliers': 'Supplier',
+        'product_barcodes': 'Barcode များ',
+        'purchase_headers': 'အဝယ်ခေါင်းစဉ်',
+        'purchase_items': 'အဝယ်အသေးစိတ်',
+        'sales': 'အရောင်းခေါင်းစဉ်',
+        'sale_items': 'အရောင်းအသေးစိတ်',
+        'stock_movements': 'Stock လှုပ်ရှားမှု',
+        'stock_adjustments': 'Stock ချိန်ညှိမှု',
+        'expenses': 'အသုံးစရိတ်',
+      };
+      final workbook = Excel.createExcel();
+      workbook.delete('Sheet1');
+      for (final entry in exports.entries) {
+        final exists = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+          [entry.key],
+        );
+        if (exists.isEmpty) continue;
+        final rows = await db.query(entry.key);
+        final sheet = workbook[entry.value];
+        final columns = await db.rawQuery('PRAGMA table_info(${entry.key})');
+        final names = columns.map((c) => c['name'].toString()).toList();
+        sheet.appendRow(names.map((name) => TextCellValue(name)).toList());
+        for (final row in rows) {
+          sheet.appendRow(names.map((name) {
+            final value = row[name];
+            if (value == null) return TextCellValue('');
+            if (value is bool) return BoolCellValue(value);
+            if (value is int) return IntCellValue(value);
+            if (value is num) return DoubleCellValue(value.toDouble());
+            return TextCellValue(value.toString());
+          }).toList());
+        }
+      }
+      final bytes = workbook.encode();
+      if (bytes == null) throw Exception('Excel ဖိုင်ဖန်တီးမရပါ');
+      final stamp = DateTime.now().toIso8601String().substring(0, 10);
+      final saved = await FilePicker.platform.saveFile(
+        dialogTitle: 'ဆေးဆိုင် Data အားလုံးကို Excel သိမ်းရန်',
+        fileName: 'Hein_Pharmacy_All_Data_$stamp.xlsx',
+        bytes: Uint8List.fromList(bytes),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(saved == null
+            ? 'Excel ထုတ်ယူခြင်း ပယ်ဖျက်လိုက်သည်'
+            : 'Data အားလုံးပါဝင်သော Excel ဖိုင် သိမ်းပြီးပါပြီ'),
+      ));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Excel ထုတ်ယူမရပါ: $e')),
         );
       }
     } finally {
@@ -135,6 +207,15 @@ class _BackupScreenState extends State<BackupScreen> {
                 subtitle: const Text('ဖိုင်ကို ဖုန်း သို့မဟုတ် အခြားနေရာတွင် သိမ်းပါ'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: busy ? null : exportBackup,
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.table_view_outlined),
+                title: const Text('Data အားလုံးကို Excel ထုတ်ယူရန်'),
+                subtitle: const Text('ဆေးစာရင်း၊ Supplier၊ အဝယ်/အရောင်း၊ Stock၊ အသုံးစရိတ် စသည်တို့ကို Sheet ခွဲ၍ .xlsx ဖိုင်တစ်ခုတည်းတွင် သိမ်းပါ'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy ? null : exportAllDataToExcel,
               ),
             ),
             Card(
