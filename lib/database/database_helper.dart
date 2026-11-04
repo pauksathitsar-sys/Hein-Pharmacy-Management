@@ -535,7 +535,7 @@ class DatabaseHelper {
         COALESCE(s.address, '') AS address,
         COALESCE(s.note, '') AS note,
         COUNT(DISTINCT b.id) AS batch_count,
-        COALESCE(SUM(DISTINCT b.qty), 0) AS stock_qty,
+        COALESCE(SUM(b.qty), 0) AS stock_qty,
         COALESCE((
           SELECT SUM(ph.total) FROM purchase_headers ph
           WHERE LOWER(TRIM(COALESCE(ph.supplier, ''))) = LOWER(n.name)
