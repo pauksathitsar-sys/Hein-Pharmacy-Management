@@ -26,6 +26,7 @@ class DatabaseHelper {
         await db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN (\'owner\',\'staff\')))');
         await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         await db.execute('CREATE TABLE product_barcodes(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,barcode TEXT NOT NULL UNIQUE,kind TEXT NOT NULL DEFAULT \'manufacturer\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        await db.execute('CREATE INDEX idx_product_barcodes_product ON product_barcodes(product_id)');
         await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
         await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
         // Fresh installs also need the sync metadata tables and stable IDs.
@@ -197,7 +198,7 @@ class DatabaseHelper {
       throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
     }
 
-    const requiredTables = <String>[
+    final requiredTables = <String>[
       'products', 'batches', 'purchase_headers', 'purchase_items',
       'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses',
       'users', 'sync_outbox', 'sync_state', 'sync_conflicts',
@@ -239,7 +240,7 @@ class DatabaseHelper {
     const deleteOrder = <String>[
       'sale_items', 'purchase_items', 'stock_movements', 'batches',
       'sales', 'purchase_headers', 'expenses', 'suppliers', 'products',
-      'users', 'sync_outbox', 'sync_state', 'sync_conflicts',
+      'users', 'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes',
     ];
     const insertOrder = <String>[
       'products', 'suppliers', 'batches', 'purchase_headers',
@@ -253,6 +254,7 @@ class DatabaseHelper {
         await txn.delete(table);
       }
       for (final table in insertOrder) {
+        if (!tables.containsKey(table)) continue;
         for (final rawRow in tables[table] as List) {
           final row = Map<String, Object?>.from(rawRow as Map);
           await txn.insert(table, row);
