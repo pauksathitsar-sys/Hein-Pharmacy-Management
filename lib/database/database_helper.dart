@@ -343,16 +343,26 @@ class DatabaseHelper {
     return importedBatches;
   }
 
-  Future<int> addProduct({required String name, String? barcode, double minStock = 0}) async {
+  Future<int> addProduct({
+    required String name,
+    String? barcode,
+    double minStock = 0,
+    bool generateBarcodeIfMissing = false,
+  }) async {
     final db = await database;
     final key = name.trim().toLowerCase();
     final cleanBarcode = barcode?.trim();
-    if (cleanBarcode != null && cleanBarcode.isNotEmpty) {
+    var savedBarcode = cleanBarcode == null || cleanBarcode.isEmpty ? null : cleanBarcode;
+    if (savedBarcode == null && generateBarcodeIfMissing) {
+      // A UUID-backed local code is unique and works offline; QR displays this exact value.
+      savedBarcode = 'HEIN-${Uuid().v4().replaceAll('-', '').substring(0, 12).toUpperCase()}';
+    }
+    if (savedBarcode != null) {
       final duplicate = await db.query(
         'products',
         columns: ['id', 'name'],
         where: 'barcode = ?',
-        whereArgs: [cleanBarcode],
+        whereArgs: [savedBarcode],
         limit: 1,
       );
       if (duplicate.isNotEmpty) {
@@ -362,7 +372,7 @@ class DatabaseHelper {
     return db.insert('products', {
       'name': name.trim(),
       'name_key': key,
-      'barcode': cleanBarcode == null || cleanBarcode.isEmpty ? null : cleanBarcode,
+      'barcode': savedBarcode,
       'min_stock': minStock,
     });
   }
