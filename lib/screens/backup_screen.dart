@@ -124,7 +124,7 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'ဆေးစာရင်း၊ Stock Batch၊ Supplier၊ အရောင်း/အဝယ်၊ အသုံးစရိတ်နှင့် Sync မှတ်တမ်းများကို JSON Backup အဖြစ် သိမ်းနိုင်ပါသည်။',
+              'ဆေးစာရင်း၊ Stock Batch၊ Stock ချိန်ညှိမှုမှတ်တမ်း၊ Supplier၊ အရောင်း/အဝယ်၊ အသုံးစရိတ်နှင့် Sync မှတ်တမ်းများကို JSON Backup အဖြစ် သိမ်းနိုင်ပါသည်။',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),

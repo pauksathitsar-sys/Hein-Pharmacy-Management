@@ -563,8 +563,13 @@ class _OperationsScreenState extends State<OperationsScreen> {
           const SizedBox(height: 10),
           reportTile('လစဉ်အရောင်း', r['monthSales']!),
           reportTile('လစဉ်အမြတ်', r['monthProfit']!),
+          reportTile('လစဉ်ဝယ်ယူမှု', r['monthPurchases']!),
           reportTile('လစဉ်အသုံးစရိတ်', r['monthExpenses']!),
           reportTile('လစဉ် အသုံးစရိတ်နုတ်ပြီး အမြတ်', r['monthProfit']! - r['monthExpenses']!),
+          const Divider(height: 28),
+          Text('လက်ရှိ Stock တန်ဖိုး', style: Theme.of(context).textTheme.titleLarge),
+          reportTile('လက်ကျန်အရေအတွက်', r['stockQty']!),
+          reportTile('ဝယ်ဈေးအခြေခံ Stock တန်ဖိုး', r['stockValue']!),
           const Padding(padding: EdgeInsets.only(top: 12), child: Text('မှတ်ချက် - အမြတ်ကို ရောင်းချခဲ့သော Batch တစ်ခုချင်းစီ၏ ဝယ်ဈေးအပေါ်တွက်ချက်ထားသည်။')),
         ]);
       },

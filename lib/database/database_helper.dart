@@ -15,7 +15,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 7,
+    _db = await openDatabase(path, version: 8,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -29,6 +29,7 @@ class DatabaseHelper {
         await db.execute('CREATE INDEX idx_product_barcodes_product ON product_barcodes(product_id)');
         await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
         await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
+        await db.execute('CREATE TABLE stock_adjustments(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),system_qty REAL NOT NULL,counted_qty REAL NOT NULL,difference REAL NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL)');
         // Fresh installs also need the sync metadata tables and stable IDs.
         await _ensureCloudSyncSchema(db);
       },
@@ -59,6 +60,9 @@ class DatabaseHelper {
         if (oldVersion < 7) {
           await db.execute('CREATE TABLE IF NOT EXISTS product_barcodes(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,barcode TEXT NOT NULL UNIQUE,kind TEXT NOT NULL DEFAULT \'manufacturer\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           await db.execute('CREATE INDEX IF NOT EXISTS idx_product_barcodes_product ON product_barcodes(product_id)');
+        }
+        if (oldVersion < 8) {
+          await db.execute('CREATE TABLE IF NOT EXISTS stock_adjustments(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),system_qty REAL NOT NULL,counted_qty REAL NOT NULL,difference REAL NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL)');
         }
       });
     return _db!;
@@ -156,12 +160,12 @@ class DatabaseHelper {
     const tables = [
       'products', 'batches', 'purchase_headers', 'purchase_items',
       'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses', 'users',
-      'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes',
+      'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes', 'stock_adjustments',
     ];
     final snapshot = <String, Object?>{
       'format': 'hein-pharmacy-backup',
       'format_version': 1,
-      'database_version': 7,
+      'database_version': 8,
       'created_at': DateTime.now().toUtc().toIso8601String(),
       'tables': <String, Object?>{},
     };
@@ -193,7 +197,7 @@ class DatabaseHelper {
     if (decoded is! Map<String, dynamic> ||
         decoded['format'] != 'hein-pharmacy-backup' ||
         decoded['format_version'] != 1 ||
-        !(decoded['database_version'] == 6 || decoded['database_version'] == 7) ||
+        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8) ||
         decoded['tables'] is! Map<String, dynamic>) {
       throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
     }
@@ -203,7 +207,8 @@ class DatabaseHelper {
       'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses',
       'users', 'sync_outbox', 'sync_state', 'sync_conflicts',
     ];
-    if (decoded['database_version'] == 7) requiredTables.add('product_barcodes');
+    if (decoded['database_version'] >= 7) requiredTables.add('product_barcodes');
+    if (decoded['database_version'] >= 8) requiredTables.add('stock_adjustments');
     final tables = Map<String, dynamic>.from(decoded['tables'] as Map);
     for (final table in requiredTables) {
       final rows = tables[table];
@@ -240,13 +245,13 @@ class DatabaseHelper {
     const deleteOrder = <String>[
       'sale_items', 'purchase_items', 'stock_movements', 'batches',
       'sales', 'purchase_headers', 'expenses', 'suppliers', 'products',
-      'users', 'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes',
+      'users', 'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes', 'stock_adjustments',
     ];
     const insertOrder = <String>[
       'products', 'suppliers', 'batches', 'purchase_headers',
       'purchase_items', 'sales', 'sale_items', 'expenses',
       'stock_movements', 'users', 'sync_outbox', 'sync_state',
-      'sync_conflicts', 'product_barcodes',
+      'sync_conflicts', 'product_barcodes', 'stock_adjustments',
     ];
 
     await db.transaction((txn) async {
@@ -483,6 +488,64 @@ class DatabaseHelper {
     });
   }
 
+  Future<Map<String, Object?>> adjustStock({
+    required int productId, required double countedQty, required String reason,
+  }) async {
+    if (countedQty < 0 || reason.trim().isEmpty) {
+      throw Exception('အမှန်တကယ်လက်ကျန်နှင့် ချိန်ညှိရသည့်အကြောင်းရင်း ဖြည့်ပါ');
+    }
+    final db = await database;
+    return db.transaction((txn) async {
+      final product = await txn.query('products', where: 'id=?', whereArgs: [productId], limit: 1);
+      if (product.isEmpty) throw Exception('ဆေးမတွေ့ပါ');
+      final batches = await txn.query('batches', where: 'product_id=?', whereArgs: [productId], orderBy: 'CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC');
+      final systemQty = batches.fold<double>(0, (sum, row) => sum + ((row['qty'] as num?)?.toDouble() ?? 0));
+      final difference = countedQty - systemQty;
+      final now = DateTime.now().toIso8601String();
+      if (difference > 0) {
+        final latest = batches.isEmpty ? <String, Object?>{} : batches.last;
+        final batchId = await txn.insert('batches', {
+          'product_id': productId, 'buying_cost': latest['buying_cost'] ?? 0,
+          'selling_price': latest['selling_price'] ?? 0, 'qty': difference,
+          'expiry_date': null, 'supplier': null,
+        });
+        await txn.insert('stock_movements', {
+          'product_id': productId, 'batch_id': batchId, 'kind': 'stock_adjustment_in',
+          'qty': difference, 'created_at': now,
+        });
+      } else if (difference < 0) {
+        var remove = -difference;
+        for (final batch in batches.reversed) {
+          if (remove <= 0) break;
+          final current = (batch['qty'] as num?)?.toDouble() ?? 0;
+          if (current <= 0) continue;
+          final take = current < remove ? current : remove;
+          await txn.update('batches', {'qty': current - take}, where: 'id=?', whereArgs: [batch['id']]);
+          await txn.insert('stock_movements', {
+            'product_id': productId, 'batch_id': batch['id'], 'kind': 'stock_adjustment_out',
+            'qty': take, 'created_at': now,
+          });
+          remove -= take;
+        }
+      }
+      final id = await txn.insert('stock_adjustments', {
+        'product_id': productId, 'system_qty': systemQty, 'counted_qty': countedQty,
+        'difference': difference, 'reason': reason.trim(), 'created_at': now,
+      });
+      return {'id': id, 'system_qty': systemQty, 'counted_qty': countedQty, 'difference': difference};
+    });
+  }
+
+  Future<List<Map<String, Object?>>> stockAdjustmentHistory({int? productId}) async {
+    final db = await database;
+    return db.rawQuery("""
+      SELECT a.*, p.name AS product_name FROM stock_adjustments a
+      JOIN products p ON p.id=a.product_id
+      ${productId == null ? '' : 'WHERE a.product_id=?'}
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 500
+    """, productId == null ? [] : [productId]);
+  }
+
   Future<Map<String, Object?>> sell({required int productId, required double qty, required double price}) async {
     if (qty <= 0 || price < 0) throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
     final db = await database;
@@ -642,11 +705,16 @@ class DatabaseHelper {
     final month = await totals(monthStart, nextMonthStart);
     final expenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [dayStart, dayEnd]);
     final monthExpenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
+    final monthPurchases = await db.rawQuery('SELECT COALESCE(SUM(total),0) AS total FROM purchase_headers WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
+    final stock = await db.rawQuery('SELECT COALESCE(SUM(b.qty),0) AS qty, COALESCE(SUM(b.qty * COALESCE(b.buying_cost,0)),0) AS value FROM batches b');
     return {
       'sales': (day['sales'] as num).toDouble(), 'profit': (day['profit'] as num).toDouble(),
       'expenses': (expenses.first['total'] as num).toDouble(),
       'monthSales': (month['sales'] as num).toDouble(), 'monthProfit': (month['profit'] as num).toDouble(),
       'monthExpenses': (monthExpenses.first['total'] as num).toDouble(),
+      'monthPurchases': (monthPurchases.first['total'] as num).toDouble(),
+      'stockQty': (stock.first['qty'] as num).toDouble(),
+      'stockValue': (stock.first['value'] as num).toDouble(),
     };
   }
 }
