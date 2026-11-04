@@ -74,6 +74,70 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     name.dispose(); phone.dispose(); address.dispose(); note.dispose();
   }
 
+  Future<void> showSupplierMedicines(Map<String, Object?> supplier) async {
+    final supplierName = (supplier['name'] ?? '').toString();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.of(sheetContext).size.height * 0.82,
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+              child: Row(children: [
+                const Icon(Icons.medication_outlined),
+                const SizedBox(width: 8),
+                Expanded(child: Text('$supplierName - ဆက်စပ်ဆေးစာရင်း',
+                  style: Theme.of(sheetContext).textTheme.titleMedium)),
+                IconButton(onPressed: () => Navigator.pop(sheetContext),
+                  icon: const Icon(Icons.close)),
+              ]),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Align(alignment: Alignment.centerLeft,
+                child: Text('မူရင်း Excel မှ ရရှိထားသော ဆေး/Stock အချက်အလက်များသာ ပြထားပါသည်။ ဝယ်ယူမှုရက်စွဲမှတ်တမ်း မဟုတ်ပါ။',
+                  style: TextStyle(fontSize: 12, color: Colors.grey))),
+            ),
+            Expanded(child: FutureBuilder<List<Map<String, Object?>>>(
+              future: DatabaseHelper.instance.supplierMedicines(supplierName),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) return Center(child: Text('ဖတ်မရပါ: ${snapshot.error}'));
+                final medicines = snapshot.data ?? [];
+                if (medicines.isEmpty) return const Center(child: Text('ဒီ Supplier နဲ့ ဆက်စပ်တဲ့ ဆေးစာရင်း မတွေ့ပါ'));
+                return ListView.builder(
+                  itemCount: medicines.length,
+                  itemBuilder: (context, index) {
+                    final medicine = medicines[index];
+                    final expiry = (medicine['expiry_date'] ?? '').toString();
+                    String money(Object? value) => (value as num? ?? 0).toStringAsFixed(0);
+                    return Card(
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: ListTile(
+                        title: Text('${medicine['product_name']}',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: Text(
+                          'လက်ကျန်: ${medicine['stock_qty']}  •  Batch: ${medicine['batch_count']} ခု'
+                          '\nဝယ်ဈေး: ${money(medicine['buying_cost'])} MMK'
+                          '  •  ရောင်းဈေး: ${money(medicine['selling_price'])} MMK'
+                          '${expiry.isNotEmpty ? '\\nသက်တမ်းကုန်ရက်: $expiry' : ''}'),
+                        isThreeLine: true,
+                      ),
+                    );
+                  },
+                );
+              },
+            )),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Future<void> removeSupplier(Map<String, Object?> row) async {
     final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('Supplier ဖျက်မည်လား?'),
@@ -115,6 +179,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             final phone = (row['phone'] ?? '').toString();
             final address = (row['address'] ?? '').toString();
             return Card(margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: ListTile(
+              onTap: () => showSupplierMedicines(row),
               leading: const CircleAvatar(child: Icon(Icons.local_shipping_outlined)),
               title: Text('${row['name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text([
