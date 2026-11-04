@@ -549,6 +549,35 @@ class DatabaseHelper {
     """, ['%$query%']);
   }
 
+  /// Medicines associated with a supplier in the imported Excel stock data.
+  /// This is a stock/product list, not a historical purchase ledger.
+  Future<List<Map<String, Object?>>> supplierMedicines(String supplierName) async {
+    final db = await database;
+    return db.rawQuery("""
+      SELECT p.id AS product_id, p.name AS product_name,
+        COALESCE(SUM(b.qty), 0) AS stock_qty,
+        COALESCE((
+          SELECT bx.buying_cost FROM batches bx
+          WHERE bx.product_id = p.id
+            AND LOWER(TRIM(COALESCE(bx.supplier, ''))) = LOWER(TRIM(?))
+          ORDER BY bx.created_at DESC, bx.id DESC LIMIT 1
+        ), 0) AS buying_cost,
+        COALESCE((
+          SELECT bx.selling_price FROM batches bx
+          WHERE bx.product_id = p.id
+            AND LOWER(TRIM(COALESCE(bx.supplier, ''))) = LOWER(TRIM(?))
+          ORDER BY bx.created_at DESC, bx.id DESC LIMIT 1
+        ), 0) AS selling_price,
+        MIN(NULLIF(b.expiry_date, '')) AS expiry_date,
+        COUNT(DISTINCT b.id) AS batch_count
+      FROM batches b
+      INNER JOIN products p ON p.id = b.product_id
+      WHERE LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
+      GROUP BY p.id, p.name
+      ORDER BY p.name COLLATE NOCASE
+    """, [supplierName, supplierName, supplierName]);
+  }
+
   Future<int> addSupplier({required String name, String? phone, String? address, String? note}) async {
     final db = await database;
     final clean = name.trim();
