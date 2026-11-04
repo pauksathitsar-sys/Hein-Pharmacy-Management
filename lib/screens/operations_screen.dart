@@ -194,11 +194,9 @@ class _OperationsScreenState extends State<OperationsScreen> {
       return;
     }
 
-    final rows = await DatabaseHelper.instance.products(scanned);
+    final selected = await DatabaseHelper.instance.productByAnyBarcode(scanned);
     if (!mounted) return;
-    final matches = rows.where((row) => (row['barcode'] ?? '').toString().trim() == scanned).toList();
-    if (matches.length == 1) {
-      final selected = matches.first;
+    if (selected != null) {
       setState(() {
         medicineRows = [
           ...medicineRows.where((row) => row['id'] != selected['id']),
@@ -213,11 +211,6 @@ class _OperationsScreenState extends State<OperationsScreen> {
               : '';
         }
       });
-    } else if (matches.length > 1) {
-      setState(() => medicineSearch.text = scanned);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('ဒီ Barcode နဲ့ ဆေးအမျိုးအစား အများကြီးတွေ့ပါတယ်။ စာရင်းမှ ရွေးပါ။')),
-      );
     } else {
       setState(() {
         productId = null;
@@ -226,6 +219,60 @@ class _OperationsScreenState extends State<OperationsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('ဒီ Barcode ကို ဆေးစာရင်းမှာ မတွေ့ပါ။ အရင် ဆေးစာရင်းထဲ ထည့်ပါ။')),
       );
+    }
+  }
+
+  Future<void> scanAndLinkManufacturerBarcode() async {
+    final scanned = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
+    );
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    final rows = await DatabaseHelper.instance.products('');
+    if (!mounted) return;
+    int? selectedId;
+    final chosen = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refreshDialog) => AlertDialog(
+          title: const Text('မူရင်း Barcode ကို ဆေးအမည်နှင့် ချိတ်ရန်'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Scan ဖတ်ထားသော Barcode'),
+              SelectableText(scanned.trim(), style: const TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                value: selectedId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'ဆေးအမည် ရှာရွေးပါ', border: OutlineInputBorder()),
+                items: rows.map((row) => DropdownMenuItem<int>(
+                  value: row['id'] as int,
+                  child: Text(row['name'].toString(), overflow: TextOverflow.ellipsis),
+                )).toList(),
+                onChanged: (value) => refreshDialog(() => selectedId = value),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('မလုပ်တော့ပါ')),
+            FilledButton(
+              onPressed: selectedId == null ? null : () => Navigator.pop(dialogContext, selectedId),
+              child: const Text('ဆေးနှင့်ချိတ်ပြီး Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    try {
+      await DatabaseHelper.instance.linkManufacturerBarcode(productId: chosen, barcode: scanned);
+      if (!mounted) return;
+      final product = rows.firstWhere((row) => row['id'] == chosen);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${product['name']} နှင့် Barcode ချိတ်ဆက်သိမ်းပြီးပါပြီ')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Barcode ချိတ်မရပါ: $e')));
     }
   }
 
@@ -269,14 +316,17 @@ class _OperationsScreenState extends State<OperationsScreen> {
     try {
       if (widget.mode == 'Medicines') {
         if (name.text.trim().isEmpty) throw Exception('ဆေးအမည် ဖြည့်ပါ');
-        final needsGeneratedCode = barcode.text.trim().isEmpty;
+        final manufacturerCode = barcode.text.trim();
         final newProductId = await DatabaseHelper.instance.addProduct(
           name: name.text,
-          barcode: barcode.text,
+          barcode: null,
           minStock: double.tryParse(minStock.text) ?? 0,
           generateBarcodeIfMissing: true,
         );
-        if (needsGeneratedCode && mounted) {
+        if (manufacturerCode.isNotEmpty) {
+          await DatabaseHelper.instance.linkManufacturerBarcode(productId: newProductId, barcode: manufacturerCode);
+        }
+        if (mounted) {
           final savedRows = await DatabaseHelper.instance.products('');
           final savedProduct = savedRows.firstWhere((row) => row['id'] == newProductId);
           final generatedCode = savedProduct['barcode']?.toString() ?? '';
@@ -352,6 +402,8 @@ class _OperationsScreenState extends State<OperationsScreen> {
             label: const Text('ရှိပြီးသား Barcode မရှိသော ဆေးများအတွက် Code ထုတ်ရန်'),
           ),
           const SizedBox(height: 12),
+          OutlinedButton.icon(onPressed: scanAndLinkManufacturerBarcode, icon: const Icon(Icons.qr_code_scanner), label: const Text('ရှိပြီးသားဆေးအတွက် မူရင်း Barcode Scan ဖတ်ပြီး ချိတ်ရန်')),
+          const SizedBox(height: 8),
           field(name, 'ဆေးအမည် *'),
           Row(children: [
             Expanded(child: field(barcode, 'Barcode / QR နံပါတ်')),
@@ -380,7 +432,8 @@ class _OperationsScreenState extends State<OperationsScreen> {
               final query = medicineSearch.text.trim().toLowerCase();
               final filtered = medicineRows.where((p) =>
                 (p['name'] ?? '').toString().toLowerCase().contains(query) ||
-                (p['barcode'] ?? '').toString().toLowerCase().contains(query)
+                (p['barcode'] ?? '').toString().toLowerCase().contains(query) ||
+                (p['manufacturer_barcodes'] ?? '').toString().toLowerCase().contains(query)
               ).toList();
               return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 TextField(
