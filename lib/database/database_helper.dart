@@ -15,7 +15,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 6,
+    _db = await openDatabase(path, version: 7,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -25,6 +25,7 @@ class DatabaseHelper {
         await db.execute('CREATE TABLE sale_items(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id),product_id INTEGER NOT NULL REFERENCES products(id),batch_id INTEGER,qty REAL NOT NULL,unit_price REAL NOT NULL,unit_cost REAL NOT NULL)');
         await db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN (\'owner\',\'staff\')))');
         await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,phone TEXT,address TEXT,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        await db.execute('CREATE TABLE product_barcodes(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,barcode TEXT NOT NULL UNIQUE,kind TEXT NOT NULL DEFAULT \'manufacturer\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         await db.execute('CREATE INDEX idx_batches_product ON batches(product_id)');
         await db.execute('CREATE INDEX idx_batches_expiry ON batches(expiry_date)');
         // Fresh installs also need the sync metadata tables and stable IDs.
@@ -53,6 +54,10 @@ class DatabaseHelper {
         }
         if (oldVersion < 6) {
           await _ensureCloudSyncSchema(db);
+        }
+        if (oldVersion < 7) {
+          await db.execute('CREATE TABLE IF NOT EXISTS product_barcodes(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,barcode TEXT NOT NULL UNIQUE,kind TEXT NOT NULL DEFAULT \'manufacturer\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_product_barcodes_product ON product_barcodes(product_id)');
         }
       });
     return _db!;
@@ -150,12 +155,12 @@ class DatabaseHelper {
     const tables = [
       'products', 'batches', 'purchase_headers', 'purchase_items',
       'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses', 'users',
-      'sync_outbox', 'sync_state', 'sync_conflicts',
+      'sync_outbox', 'sync_state', 'sync_conflicts', 'product_barcodes',
     ];
     final snapshot = <String, Object?>{
       'format': 'hein-pharmacy-backup',
       'format_version': 1,
-      'database_version': 6,
+      'database_version': 7,
       'created_at': DateTime.now().toUtc().toIso8601String(),
       'tables': <String, Object?>{},
     };
@@ -187,7 +192,7 @@ class DatabaseHelper {
     if (decoded is! Map<String, dynamic> ||
         decoded['format'] != 'hein-pharmacy-backup' ||
         decoded['format_version'] != 1 ||
-        decoded['database_version'] != 6 ||
+        !(decoded['database_version'] == 6 || decoded['database_version'] == 7) ||
         decoded['tables'] is! Map<String, dynamic>) {
       throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
     }
@@ -197,6 +202,7 @@ class DatabaseHelper {
       'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses',
       'users', 'sync_outbox', 'sync_state', 'sync_conflicts',
     ];
+    if (decoded['database_version'] == 7) requiredTables.add('product_barcodes');
     final tables = Map<String, dynamic>.from(decoded['tables'] as Map);
     for (final table in requiredTables) {
       final rows = tables[table];
@@ -239,7 +245,7 @@ class DatabaseHelper {
       'products', 'suppliers', 'batches', 'purchase_headers',
       'purchase_items', 'sales', 'sale_items', 'expenses',
       'stock_movements', 'users', 'sync_outbox', 'sync_state',
-      'sync_conflicts',
+      'sync_conflicts', 'product_barcodes',
     ];
 
     await db.transaction((txn) async {
@@ -273,7 +279,51 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> products(String q) async {
     final db = await database;
-    return db.rawQuery('SELECT p.id,p.name,p.barcode,COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.name LIKE ? OR COALESCE(p.barcode,\'\') LIKE ? GROUP BY p.id ORDER BY p.name', ['%$q%', '%$q%']);
+    return db.rawQuery("""
+      SELECT p.id,p.name,p.barcode,
+        (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
+        COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price
+      FROM products p LEFT JOIN batches b ON b.product_id=p.id
+      WHERE p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?
+        OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode LIKE ?)
+      GROUP BY p.id ORDER BY p.name
+    """, ['%$q%', '%$q%', '%$q%']);
+  }
+
+  Future<int> linkManufacturerBarcode({required int productId, required String barcode}) async {
+    final db = await database;
+    final code = barcode.trim();
+    if (code.isEmpty) throw Exception('Barcode မရှိပါ');
+    final owner = await db.query('products', columns: ['id','name'], where: 'id=?', whereArgs: [productId], limit: 1);
+    if (owner.isEmpty) throw Exception('ရွေးထားသော ဆေး မတွေ့ပါ');
+    final duplicate = await db.rawQuery("""
+      SELECT p.name FROM products p WHERE p.barcode=?
+      UNION ALL
+      SELECT p.name FROM product_barcodes pb JOIN products p ON p.id=pb.product_id WHERE pb.barcode=?
+      LIMIT 1
+    """, [code, code]);
+    if (duplicate.isNotEmpty) {
+      if ((duplicate.first['name'] ?? '').toString() == owner.first['name'].toString()) {
+        throw Exception('ဒီ Barcode ကို ဒီဆေးနဲ့ ချိတ်ထားပြီးသားပါ');
+      }
+      throw Exception('ဒီ Barcode ကို ${duplicate.first['name']} ဆေးမှာ အသုံးပြုပြီးသားပါ');
+    }
+    return db.insert('product_barcodes', {'product_id': productId, 'barcode': code, 'kind': 'manufacturer'});
+  }
+
+  Future<Map<String, Object?>?> productByAnyBarcode(String barcode) async {
+    final db = await database;
+    final code = barcode.trim();
+    final rows = await db.rawQuery("""
+      SELECT p.id,p.name,p.barcode,
+        (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
+        COALESCE((SELECT SUM(b.qty) FROM batches b WHERE b.product_id=p.id),0) AS qty,
+        COALESCE((SELECT MAX(b.selling_price) FROM batches b WHERE b.product_id=p.id),0) AS price
+      FROM products p
+      WHERE p.barcode=? OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode=?)
+      LIMIT 2
+    """, [code, code]);
+    return rows.length == 1 ? rows.first : null;
   }
 
   /// Assigns stable internal IDs to existing medicines that have no barcode.
