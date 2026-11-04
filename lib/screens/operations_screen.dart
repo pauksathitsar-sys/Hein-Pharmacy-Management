@@ -245,7 +245,16 @@ class _OperationsScreenState extends State<OperationsScreen> {
                     value: p['id'] as int,
                     child: Text('${p['name']} (လက်ကျန် ${p['qty']})', overflow: TextOverflow.ellipsis),
                   )).toList(),
-                  onChanged: (v) => setState(() => productId = v),
+                  onChanged: (v) {
+                    setState(() {
+                      productId = v;
+                      final selected = medicineRows.where((p) => p['id'] == v).toList();
+                      if (widget.mode == 'Sales' && selected.isNotEmpty) {
+                        final sellingPrice = (selected.first['price'] as num?)?.toDouble() ?? 0;
+                        price.text = sellingPrice > 0 ? sellingPrice.toStringAsFixed(sellingPrice % 1 == 0 ? 0 : 2) : '';
+                      }
+                    });
+                  },
                 ),
                 if (filtered.isEmpty)
                   const Padding(padding: EdgeInsets.only(top: 8), child: Text('ရှာတွေ့သော ဆေးမရှိပါ')),
@@ -261,8 +270,22 @@ class _OperationsScreenState extends State<OperationsScreen> {
             field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number),
             field(expiry, 'သက်တမ်းကုန်ရက် (YYYY-MM-DD)'),
             field(supplier, 'Supplier'),
-          ] else
+          ] else ...[
+            if (productId != null)
+              Builder(builder: (context) {
+                final selected = medicineRows.where((p) => p['id'] == productId).toList();
+                final sellingPrice = selected.isEmpty ? 0.0 : (selected.first['price'] as num?)?.toDouble() ?? 0.0;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Card(color: Theme.of(context).colorScheme.secondaryContainer, child: ListTile(
+                    leading: const Icon(Icons.sell_outlined),
+                    title: const Text('သတ်မှတ်ရောင်းဈေး'),
+                    subtitle: Text(sellingPrice > 0 ? '${sellingPrice.toStringAsFixed(0)} MMK' : 'ရောင်းဈေး မသတ်မှတ်ရသေးပါ'),
+                  )),
+                );
+              }),
             field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number),
+          ],
         ] else ...[
           field(category, 'အသုံးစရိတ်အမျိုးအစား'),
           field(amount, 'ငွေပမာဏ (MMK)', type: TextInputType.number),
