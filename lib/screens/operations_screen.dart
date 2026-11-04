@@ -295,15 +295,6 @@ class _OperationsScreenState extends State<OperationsScreen> {
           if (widget.mode == 'Purchases') ...[
             field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number),
             field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
-            Card(
-              color: Theme.of(context).colorScheme.primaryContainer,
-              child: ListTile(
-                leading: const Icon(Icons.calculate_outlined),
-                title: const Text('ရောင်းရငွေ စုစုပေါင်း'),
-                subtitle: Text('${qty.text.isEmpty ? '0' : qty.text} ခု × ${price.text.isEmpty ? '0' : price.text} MMK'),
-                trailing: Text('${saleTotal.toStringAsFixed(0)} MMK', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-              ),
-            ),
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: TextField(
@@ -333,7 +324,16 @@ class _OperationsScreenState extends State<OperationsScreen> {
                   )),
                 );
               }),
-            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number),
+            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
+            Card(
+              color: Theme.of(context).colorScheme.primaryContainer,
+              child: ListTile(
+                leading: const Icon(Icons.calculate_outlined),
+                title: const Text('ရောင်းရငွေ စုစုပေါင်း'),
+                subtitle: Text('${qty.text.isEmpty ? '0' : qty.text} ခု × ${price.text.isEmpty ? '0' : price.text} MMK'),
+                trailing: Text('${saleTotal.toStringAsFixed(0)} MMK', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+              ),
+            ),
           ],
         ] else ...[
           field(category, 'အသုံးစရိတ်အမျိုးအစား'),
