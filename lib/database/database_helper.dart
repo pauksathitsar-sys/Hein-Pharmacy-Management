@@ -514,10 +514,39 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> suppliers([String query = '']) async {
     final db = await database;
-    return db.rawQuery(
-      "SELECT s.id,s.name,s.phone,s.address,s.note,COUNT(DISTINCT b.id) AS batch_count,COALESCE(SUM(b.qty),0) AS stock_qty,COALESCE((SELECT SUM(ph.total) FROM purchase_headers ph WHERE TRIM(COALESCE(ph.supplier,''))=s.name),0) AS purchase_total FROM suppliers s LEFT JOIN batches b ON TRIM(COALESCE(b.supplier,''))=s.name WHERE s.name LIKE ? GROUP BY s.id ORDER BY s.name",
-      ['%$query%'],
-    );
+    // Build the directory from the supplier master AND historical stock /
+    // purchase records. This keeps imported suppliers visible even when an
+    // older database version did not populate the master table correctly.
+    return db.rawQuery("""
+      WITH supplier_names AS (
+        SELECT TRIM(name) AS name FROM suppliers
+          WHERE name IS NOT NULL AND TRIM(name) <> ''
+        UNION
+        SELECT TRIM(supplier) AS name FROM batches
+          WHERE supplier IS NOT NULL AND TRIM(supplier) <> ''
+        UNION
+        SELECT TRIM(supplier) AS name FROM purchase_headers
+          WHERE supplier IS NOT NULL AND TRIM(supplier) <> ''
+      )
+      SELECT
+        COALESCE(s.id, 0) AS id,
+        n.name AS name,
+        COALESCE(s.phone, '') AS phone,
+        COALESCE(s.address, '') AS address,
+        COALESCE(s.note, '') AS note,
+        COUNT(DISTINCT b.id) AS batch_count,
+        COALESCE(SUM(DISTINCT b.qty), 0) AS stock_qty,
+        COALESCE((
+          SELECT SUM(ph.total) FROM purchase_headers ph
+          WHERE LOWER(TRIM(COALESCE(ph.supplier, ''))) = LOWER(n.name)
+        ), 0) AS purchase_total
+      FROM supplier_names n
+      LEFT JOIN suppliers s ON LOWER(TRIM(s.name)) = LOWER(n.name)
+      LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name)
+      WHERE n.name LIKE ? COLLATE NOCASE
+      GROUP BY n.name
+      ORDER BY n.name COLLATE NOCASE
+    """, ['%$query%']);
   }
 
   Future<int> addSupplier({required String name, String? phone, String? address, String? note}) async {
