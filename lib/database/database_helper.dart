@@ -159,6 +159,38 @@ class DatabaseHelper {
     ''');
   }
 
+  /// Adds a row snapshot to the durable local outbox inside the caller's transaction.
+  /// The cloud worker can later replay this operation idempotently by operation_uuid.
+  Future<void> _queueSyncRow(
+    DatabaseExecutor txn,
+    String table,
+    int id,
+  ) async {
+    final rows = await txn.query(table, where: 'id=?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return;
+    final row = Map<String, Object?>.from(rows.first);
+    final entityUuid = (row['cloud_uuid'] ?? '').toString();
+    if (entityUuid.isEmpty) {
+      throw StateError('Sync identity မရှိပါ: $table/$id');
+    }
+    final now = DateTime.now().toUtc().toIso8601String();
+    await txn.update(table, {
+      'sync_status': 'pending',
+      'sync_version': ((row['sync_version'] as num?)?.toInt() ?? 1) + 1,
+      'sync_updated_at': now,
+    }, where: 'id=?', whereArgs: [id]);
+    final refreshed = await txn.query(table, where: 'id=?', whereArgs: [id], limit: 1);
+    await txn.insert('sync_outbox', {
+      'operation_uuid': const Uuid().v4(),
+      'entity_type': table,
+      'entity_uuid': entityUuid,
+      'operation': 'upsert',
+      'payload': jsonEncode(refreshed.first),
+      'created_at': now,
+      'status': 'pending',
+    });
+  }
+
   /// Writes a consistent, portable JSON backup without modifying live data.
   /// The file contains all pharmacy tables, including sync metadata and history.
   Future<File> createBackup() async {
@@ -486,11 +518,21 @@ class DatabaseHelper {
       if (cleanSupplier != null && cleanSupplier.isNotEmpty) {
         await txn.insert('suppliers', {'name': cleanSupplier}, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
+      final supplierRows = cleanSupplier == null || cleanSupplier.isEmpty
+          ? <Map<String, Object?>>[]
+          : await txn.query('suppliers', columns: ['id'], where: 'name=?', whereArgs: [cleanSupplier], limit: 1);
       final batchId = await txn.insert('batches', {'product_id': productId, 'buying_cost': cost, 'selling_price': price, 'qty': qty, 'expiry_date': expiry, 'supplier': cleanSupplier});
       final total = qty * cost;
       final purchaseId = await txn.insert('purchase_headers', {'supplier': supplier, 'created_at': DateTime.now().toIso8601String(), 'total': total});
-      await txn.insert('purchase_items', {'purchase_id': purchaseId, 'product_id': productId, 'batch_id': batchId, 'qty': qty, 'cost': cost});
-      await txn.insert('stock_movements', {'product_id': productId, 'batch_id': batchId, 'kind': 'purchase_in', 'qty': qty, 'created_at': DateTime.now().toIso8601String()});
+      final itemId = await txn.insert('purchase_items', {'purchase_id': purchaseId, 'product_id': productId, 'batch_id': batchId, 'qty': qty, 'cost': cost});
+      final movementId = await txn.insert('stock_movements', {'product_id': productId, 'batch_id': batchId, 'kind': 'purchase_in', 'qty': qty, 'created_at': DateTime.now().toIso8601String()});
+      await _queueSyncRow(txn, 'batches', batchId);
+      await _queueSyncRow(txn, 'purchase_headers', purchaseId);
+      await _queueSyncRow(txn, 'purchase_items', itemId);
+      await _queueSyncRow(txn, 'stock_movements', movementId);
+      if (supplierRows.isNotEmpty) {
+        await _queueSyncRow(txn, 'suppliers', supplierRows.first['id'] as int);
+      }
     });
   }
 
@@ -563,6 +605,9 @@ class DatabaseHelper {
       final receipt = 'HEIN-${DateTime.now().millisecondsSinceEpoch}';
       final saleId = await txn.insert('sales', {'created_at': now, 'total': qty * price, 'receipt_number': receipt, 'profit': 0});
       var remaining = qty;
+      final createdItemIds = <int>[];
+      final changedBatchIds = <int>[];
+      final movementIds = <int>[];
       var profit = 0.0;
       for (final b in batches) {
         if (remaining <= 0) break;
@@ -570,12 +615,17 @@ class DatabaseHelper {
         final take = onHand < remaining ? onHand : remaining;
         final cost = (b['buying_cost'] as num?)?.toDouble() ?? 0;
         await txn.update('batches', {'qty': onHand - take}, where: 'id=?', whereArgs: [b['id']]);
-        await txn.insert('sale_items', {'sale_id': saleId, 'product_id': productId, 'batch_id': b['id'], 'qty': take, 'unit_price': price, 'unit_cost': cost});
-        await txn.insert('stock_movements', {'product_id': productId, 'batch_id': b['id'], 'kind': 'sale_out', 'qty': take, 'created_at': now});
+        changedBatchIds.add((b['id'] as num).toInt());
+        createdItemIds.add(await txn.insert('sale_items', {'sale_id': saleId, 'product_id': productId, 'batch_id': b['id'], 'qty': take, 'unit_price': price, 'unit_cost': cost}));
+        movementIds.add(await txn.insert('stock_movements', {'product_id': productId, 'batch_id': b['id'], 'kind': 'sale_out', 'qty': take, 'created_at': now}));
         profit += (price - cost) * take;
         remaining -= take;
       }
       await txn.update('sales', {'profit': profit}, where: 'id=?', whereArgs: [saleId]);
+      await _queueSyncRow(txn, 'sales', saleId);
+      for (final id in createdItemIds) { await _queueSyncRow(txn, 'sale_items', id); }
+      for (final id in changedBatchIds.toSet()) { await _queueSyncRow(txn, 'batches', id); }
+      for (final id in movementIds) { await _queueSyncRow(txn, 'stock_movements', id); }
       return {'receipt': receipt, 'total': qty * price, 'profit': profit};
     });
   }
@@ -605,6 +655,9 @@ class DatabaseHelper {
         total += qty * price;
       }
       final saleId = await txn.insert('sales', {'created_at': now, 'total': total, 'receipt_number': receipt, 'profit': 0});
+      final createdItemIds = <int>[];
+      final changedBatchIds = <int>[];
+      final movementIds = <int>[];
       for (final item in prepared) {
         var remaining = item['qty'] as double;
         final price = item['price'] as double;
@@ -614,13 +667,18 @@ class DatabaseHelper {
           final take = onHand < remaining ? onHand : remaining;
           final cost = (batch['buying_cost'] as num?)?.toDouble() ?? 0;
           await txn.update('batches', {'qty': onHand - take}, where: 'id=?', whereArgs: [batch['id']]);
-          await txn.insert('sale_items', {'sale_id': saleId, 'product_id': item['product_id'], 'batch_id': batch['id'], 'qty': take, 'unit_price': price, 'unit_cost': cost});
-          await txn.insert('stock_movements', {'product_id': item['product_id'], 'batch_id': batch['id'], 'kind': 'sale_out', 'qty': take, 'created_at': now});
+          changedBatchIds.add((batch['id'] as num).toInt());
+          createdItemIds.add(await txn.insert('sale_items', {'sale_id': saleId, 'product_id': item['product_id'], 'batch_id': batch['id'], 'qty': take, 'unit_price': price, 'unit_cost': cost}));
+          movementIds.add(await txn.insert('stock_movements', {'product_id': item['product_id'], 'batch_id': batch['id'], 'kind': 'sale_out', 'qty': take, 'created_at': now}));
           totalProfit += (price - cost) * take;
           remaining -= take;
         }
       }
       await txn.update('sales', {'profit': totalProfit}, where: 'id=?', whereArgs: [saleId]);
+      await _queueSyncRow(txn, 'sales', saleId);
+      for (final id in createdItemIds) { await _queueSyncRow(txn, 'sale_items', id); }
+      for (final id in changedBatchIds.toSet()) { await _queueSyncRow(txn, 'batches', id); }
+      for (final id in movementIds) { await _queueSyncRow(txn, 'stock_movements', id); }
       return {'receipt': receipt, 'total': total, 'profit': totalProfit, 'items': prepared.map((e) => {'name': e['name'], 'qty': e['qty'], 'price': e['price'], 'line_total': (e['qty'] as double) * (e['price'] as double)}).toList()};
     });
   }
