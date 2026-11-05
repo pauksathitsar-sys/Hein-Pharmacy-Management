@@ -44,7 +44,7 @@ select
   to_regclass('public.devices') as devices,
   to_regclass('public.products') as products,
   to_regclass('public.batches') as batches,
-  to_regclass('public.sync_outbox') as remote_sync_operations;
+  to_regclass('public.sync_operations') as sync_operations;
 ```
 
 The first six results should be non-null table names. Then refresh PostgREST's schema
