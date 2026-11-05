@@ -134,7 +134,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
               : '';
           final medicine = cell(1);
           if (medicine.isEmpty) continue;
-          final key = medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
+          final key = medicine.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
           knownNames.add(key);
           productRows[key] = {
             'source_key': '',
@@ -150,7 +150,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
               : '';
           final medicine = cell(2);
           if (medicine.isEmpty) continue;
-          final key = medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
+          final key = medicine.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
           knownNames.add(key);
           rows.add({
             'source_key': 'prepared:Stock_Batches:$i',
@@ -166,7 +166,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
         }
         for (final entry in productRows.entries) {
           if (!rows.any((item) =>
-              item['name'].toString().replaceAll(RegExp(r'\\s+'), ' ').toLowerCase() == entry.key)) {
+              item['name'].toString().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() == entry.key)) {
             rows.add(entry.value);
           }
         }
