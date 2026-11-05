@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import 'database/database_helper.dart';
@@ -8,8 +9,21 @@ import 'screens/suppliers_screen.dart';
 import 'screens/backup_screen.dart';
 import 'screens/stock_adjustment_screen.dart';
 
+const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const supabasePublishableKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+
+bool get isSupabaseConfigured =>
+    supabaseUrl.isNotEmpty && supabasePublishableKey.isNotEmpty;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Keep the app fully usable offline when cloud configuration is absent.
+  if (isSupabaseConfigured) {
+    await Supabase.initialize(
+      url: supabaseUrl,
+      anonKey: supabasePublishableKey,
+    );
+  }
   await DatabaseHelper.instance.database;
   runApp(const HeinPharmacyApp());
 }
