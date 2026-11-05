@@ -710,7 +710,8 @@ class DatabaseHelper {
     return db.rawQuery("""
       WITH supplier_names AS (
         SELECT TRIM(name) AS name FROM suppliers
-          WHERE name IS NOT NULL AND TRIM(name) <> ''
+          WHERE deleted_at IS NULL
+            AND name IS NOT NULL AND TRIM(name) <> ''
         UNION
         SELECT TRIM(supplier) AS name FROM batches
           WHERE supplier IS NOT NULL AND TRIM(supplier) <> ''
