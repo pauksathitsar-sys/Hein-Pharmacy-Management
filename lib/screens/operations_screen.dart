@@ -115,15 +115,64 @@ class _OperationsScreenState extends State<OperationsScreen> {
       if (picked == null || picked.files.single.bytes == null) return;
       final workbook = Excel.decodeBytes(picked.files.single.bytes!);
       final rows = <Map<String, Object?>>[];
+      final preparedProducts = workbook.tables['Products'];
+      final preparedBatches = workbook.tables['Stock_Batches'];
       final master = workbook.tables['Master_Sheet'];
       final catalogue = workbook.tables['Sheet1'];
-      if (master == null && catalogue == null) {
-        throw Exception('Master_Sheet / Sheet1 မတွေ့ပါ');
-      }
-
-      final stockSheet = master ?? catalogue!;
-      final stockSheetName = master != null ? 'Master_Sheet' : 'Sheet1';
       final knownNames = <String>{};
+
+      // Support the normalized preparation workbook produced for this app:
+      // Products + Stock_Batches. Keep each stock batch separate and use
+      // Current_Balance_Legacy as the opening quantity (not Opening_Qty).
+      if (preparedProducts != null && preparedBatches != null) {
+        final productRows = <String, Map<String, Object?>>{};
+        for (var i = 1; i < preparedProducts.rows.length; i++) {
+          final row = preparedProducts.rows[i];
+          String cell(int index) => index < row.length
+              ? row[index]?.value?.toString().trim() ?? ''
+              : '';
+          final medicine = cell(1);
+          if (medicine.isEmpty) continue;
+          final key = medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
+          knownNames.add(key);
+          productRows[key] = {
+            'source_key': '',
+            'name': medicine,
+            'qty': 0,
+            'min': parseNumber(row.length > 3 ? row[3]?.value : null) ?? 0,
+          };
+        }
+        for (var i = 1; i < preparedBatches.rows.length; i++) {
+          final row = preparedBatches.rows[i];
+          String cell(int index) => index < row.length
+              ? row[index]?.value?.toString().trim() ?? ''
+              : '';
+          final medicine = cell(2);
+          if (medicine.isEmpty) continue;
+          final key = medicine.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
+          knownNames.add(key);
+          rows.add({
+            'source_key': 'prepared:Stock_Batches:$i',
+            'name': medicine,
+            'cost': parseNumber(row.length > 4 ? row[4]?.value : null),
+            'price': parseNumber(row.length > 5 ? row[5]?.value : null),
+            'qty': parseNumber(row.length > 8 ? row[8]?.value : null) ??
+                parseNumber(row.length > 6 ? row[6]?.value : null) ?? 0,
+            'expiry': expiryText(row.length > 9 ? row[9]?.value : null),
+            'min': productRows[key]?['min'] ?? 0,
+            'supplier': cell(10).isEmpty ? null : cell(10),
+          });
+        }
+        for (final entry in productRows.entries) {
+          if (!rows.any((item) =>
+              item['name'].toString().replaceAll(RegExp(r'\\s+'), ' ').toLowerCase() == entry.key)) {
+            rows.add(entry.value);
+          }
+        }
+      } else if (master != null || catalogue != null) {
+        // Original source workbook format.
+        final stockSheet = master ?? catalogue!;
+        final stockSheetName = master != null ? 'Master_Sheet' : 'Sheet1';
 
       void addStockRows(Sheet sheet, String sheetName) {
         for (var rowIndex = 1; rowIndex < sheet.rows.length; rowIndex++) {
@@ -170,6 +219,9 @@ class _OperationsScreenState extends State<OperationsScreen> {
           });
           catalogueOnly++;
         }
+      }
+      } else {
+        throw Exception('Excel ပုံစံမကိုက်ညီပါ။ Products + Stock_Batches သို့မဟုတ် Master_Sheet / Sheet1 ပါသော .xlsx ဖိုင်ကို ရွေးပါ။');
       }
 
       final count = await DatabaseHelper.instance.importCatalogue(rows);
