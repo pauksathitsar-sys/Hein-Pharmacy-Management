@@ -169,9 +169,21 @@ class DatabaseHelper {
     final rows = await txn.query(table, where: 'id=?', whereArgs: [id], limit: 1);
     if (rows.isEmpty) return;
     final row = Map<String, Object?>.from(rows.first);
-    final entityUuid = (row['cloud_uuid'] ?? '').toString();
+    var entityUuid = (row['cloud_uuid'] ?? '').toString().trim();
+    // Older local rows (especially suppliers created before cloud sync was enabled)
+    // may have a null/blank UUID. Repair the identity in-place before enqueueing
+    // instead of aborting the entire Excel import transaction.
     if (entityUuid.isEmpty) {
-      throw StateError('Sync identity မရှိပါ: $table/$id');
+      entityUuid = const Uuid().v4();
+      await txn.update(
+        table,
+        {
+          'cloud_uuid': entityUuid,
+          'sync_updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+        where: 'id=?',
+        whereArgs: [id],
+      );
     }
     final now = DateTime.now().toUtc().toIso8601String();
     await txn.update(table, {
