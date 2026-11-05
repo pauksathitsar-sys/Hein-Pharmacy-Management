@@ -37,7 +37,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           await client.from('pharmacies')
               .select('id').eq('id', state['pharmacy_id']!).single();
           reachable = true;
-          if (deviceId.isEmpty && user != null) {
+          if (deviceId.isEmpty) {
             final devices = await client.from('devices').select('id')
                 .eq('pharmacy_id', state['pharmacy_id']!)
                 .eq('user_id', user.id).limit(1);
