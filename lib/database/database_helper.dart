@@ -203,6 +203,39 @@ class DatabaseHelper {
     });
   }
 
+  /// Read-only pre-sync integrity report. Never changes local or cloud data.
+  Future<Map<String, int>> cloudSyncPreflight() async {
+    final db = await database;
+    final report = <String, int>{};
+    const tables = [
+      'products', 'batches', 'suppliers', 'purchase_headers',
+      'purchase_items', 'sales', 'sale_items', 'stock_movements',
+      'expenses', 'product_barcodes', 'stock_adjustments',
+    ];
+    for (final table in tables) {
+      final value = Sqflite.firstIntValue(await db.rawQuery(
+        "SELECT COUNT(*) FROM $table WHERE cloud_uuid IS NULL OR TRIM(cloud_uuid) = ''",
+      )) ?? 0;
+      report['missing_uuid_$table'] = value;
+    }
+    report['orphan_batches'] = Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT COUNT(*) FROM batches b LEFT JOIN products p ON p.id=b.product_id WHERE p.id IS NULL',
+    )) ?? 0;
+    report['orphan_purchase_items'] = Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT COUNT(*) FROM purchase_items i LEFT JOIN purchase_headers h ON h.id=i.purchase_id LEFT JOIN products p ON p.id=i.product_id WHERE h.id IS NULL OR p.id IS NULL',
+    )) ?? 0;
+    report['orphan_sale_items'] = Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT COUNT(*) FROM sale_items i LEFT JOIN sales s ON s.id=i.sale_id LEFT JOIN products p ON p.id=i.product_id WHERE s.id IS NULL OR p.id IS NULL',
+    )) ?? 0;
+    report['outbox_pending'] = Sqflite.firstIntValue(await db.rawQuery(
+      "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('pending','failed','in_progress')",
+    )) ?? 0;
+    report['outbox_conflicts'] = Sqflite.firstIntValue(await db.rawQuery(
+      "SELECT COUNT(*) FROM sync_outbox WHERE status='conflict'",
+    )) ?? 0;
+    return report;
+  }
+
   /// Writes a consistent, portable JSON backup without modifying live data.
   /// The file contains all pharmacy tables, including sync metadata and history.
   Future<File> createBackup() async {
