@@ -108,7 +108,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('Device ID', (status['device_uuid'] ?? '').toString().isEmpty ? 'မှတ်ပုံတင်မှု မတွေ့သေးပါ' : '${status['device_uuid']}'),
         ])),
         const SizedBox(height: 12),
-        const Text('ဒီဖုန်းရှိ Local Data', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('ဒီဖုန်း၏ Local Data (Backup Restore အပါအဝင်)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
           _line('ဆေးအမျိုးအစား', '${status['products'] ?? 0}'),
           _line('Stock Batch', '${status['batches'] ?? 0}'),
@@ -123,8 +123,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         ])),
         const SizedBox(height: 12),
         const Card(child: Padding(padding: EdgeInsets.all(16), child: Text(
-          'သတိပြုရန် — ဒီအဆင့်မှာ Cloud သို့ ဆေးစာရင်း/အရောင်းအဝယ် Data မပို့သေးပါ။ '
-          'Local Data ကို မဖျက်ပါ။ UUID mapping နှင့် Transaction အလိုက် Sync Worker ကို နောက်တစ်ဆင့်တွင် ချိတ်ဆက်မည်။'))),
+          'သတိပြုရန် — အပေါ်ရှိ Local Data အရေအတွက်သည် ဒီဖုန်း၏ SQLite ထဲရှိ Data ဖြစ်ပြီး Backup Restore လုပ်ထားသော Data လည်း ပါဝင်နိုင်သည်။ '
+          'Cloud အကောင့်နှင့် ဆက်သွယ်မှု အောင်မြင်ခြင်းသည် Data Sync ပြီးကြောင်း မဆိုလိုပါ။ ဆေးစာရင်း/အရောင်းအဝယ် Data ကို Cloud သို့ မပို့ရသေးပါ။'))),
         if (status['remote_error'] != null) SelectableText('Cloud စစ်ဆေးမှု: ${status['remote_error']}'),
       ]),
   );
