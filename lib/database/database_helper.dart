@@ -353,7 +353,13 @@ class DatabaseHelper {
       }
       throw Exception('ဒီ Barcode ကို ${duplicate.first['name']} ဆေးမှာ အသုံးပြုပြီးသားပါ');
     }
-    return db.insert('product_barcodes', {'product_id': productId, 'barcode': code, 'kind': 'manufacturer'});
+    return db.transaction((txn) async {
+      final id = await txn.insert('product_barcodes', {
+        'product_id': productId, 'barcode': code, 'kind': 'manufacturer',
+      });
+      await _queueSyncRow(txn, 'product_barcodes', id);
+      return id;
+    });
   }
 
   Future<Map<String, Object?>?> productByAnyBarcode(String barcode) async {
@@ -397,12 +403,14 @@ class DatabaseHelper {
           );
           exists = matches.isNotEmpty;
         }
+        final productId = (row['id'] as num).toInt();
         await txn.update(
           'products',
           {'barcode': code},
           where: "id = ? AND (barcode IS NULL OR TRIM(barcode) = '')",
-          whereArgs: [row['id']],
+          whereArgs: [productId],
         );
+        await _queueSyncRow(txn, 'products', productId);
         updated++;
       }
       return updated;
