@@ -441,43 +441,85 @@ class DatabaseHelper {
     var importedBatches = 0;
     await db.transaction((txn) async {
       final legacyUsed = <int>{};
+      final queuedSuppliers = <int>{};
       for (final row in rows) {
         final name = (row['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
         final key = name.toLowerCase();
-        final existing = await txn.query('products', where: 'name_key=?', whereArgs: [key], limit: 1);
+        final existing = await txn.query(
+          'products', where: 'name_key=?', whereArgs: [key], limit: 1,
+        );
         final productId = existing.isEmpty
             ? await txn.insert('products', {
-                'name': name, 'name_key': key, 'barcode': row['barcode'],
+                'name': name,
+                'name_key': key,
+                'barcode': row['barcode'],
                 'min_stock': (row['min'] as num?)?.toDouble() ?? 0,
               })
-            : existing.first['id'] as int;
-        if (existing.isNotEmpty) {
-          await txn.update('products', {'min_stock': (row['min'] as num?)?.toDouble() ?? 0}, where: 'id=?', whereArgs: [productId]);
+            : (existing.first['id'] as num).toInt();
+        if (existing.isEmpty) {
+          await _queueSyncRow(txn, 'products', productId);
+        } else {
+          final nextMin = (row['min'] as num?)?.toDouble() ?? 0;
+          final oldMin = (existing.first['min_stock'] as num?)?.toDouble() ?? 0;
+          if (oldMin != nextMin) {
+            await txn.update('products', {'min_stock': nextMin},
+                where: 'id=?', whereArgs: [productId]);
+            await _queueSyncRow(txn, 'products', productId);
+          }
         }
+
         final supplierName = (row['supplier'] ?? '').toString().trim();
         if (supplierName.isNotEmpty) {
-          await txn.insert('suppliers', {'name': supplierName}, conflictAlgorithm: ConflictAlgorithm.ignore);
+          await txn.insert('suppliers', {'name': supplierName},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+          final supplierRows = await txn.query(
+            'suppliers',
+            columns: ['id'],
+            where: 'LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL',
+            whereArgs: [supplierName],
+            limit: 1,
+          );
+          if (supplierRows.isNotEmpty) {
+            final supplierId = (supplierRows.first['id'] as num).toInt();
+            if (queuedSuppliers.add(supplierId)) {
+              await _queueSyncRow(txn, 'suppliers', supplierId);
+            }
+          }
         }
+
         final sourceKey = (row['source_key'] ?? '').toString();
         if (sourceKey.isEmpty) continue;
-        final alreadyImported = await txn.query('batches', where: 'source_key=?', whereArgs: [sourceKey], limit: 1);
+        final alreadyImported = await txn.query(
+          'batches', where: 'source_key=?', whereArgs: [sourceKey], limit: 1,
+        );
         if (alreadyImported.isNotEmpty) continue;
         final batchValues = {
           'product_id': productId,
           'buying_cost': (row['cost'] as num?)?.toDouble(),
           'selling_price': (row['price'] as num?)?.toDouble(),
-          'qty': ((row['qty'] as num?)?.toDouble() ?? 0).clamp(0, double.infinity),
-          'expiry_date': row['expiry'], 'supplier': row['supplier'], 'source_key': sourceKey,
+          'qty': ((row['qty'] as num?)?.toDouble() ?? 0)
+              .clamp(0, double.infinity),
+          'expiry_date': row['expiry'],
+          'supplier': row['supplier'],
+          'source_key': sourceKey,
         };
-        final legacy = await txn.query('batches', where: 'product_id=? AND source_key IS NULL', whereArgs: [productId], limit: 1);
-        if (legacy.isNotEmpty && !legacyUsed.contains(legacy.first['id'] as int)) {
-          final legacyId = legacy.first['id'] as int;
-          await txn.update('batches', batchValues, where: 'id=?', whereArgs: [legacyId]);
-          legacyUsed.add(legacyId);
+        final legacy = await txn.query(
+          'batches',
+          where: 'product_id=? AND source_key IS NULL',
+          whereArgs: [productId],
+          limit: 1,
+        );
+        int batchId;
+        if (legacy.isNotEmpty &&
+            !legacyUsed.contains((legacy.first['id'] as num).toInt())) {
+          batchId = (legacy.first['id'] as num).toInt();
+          await txn.update('batches', batchValues, where: 'id=?', whereArgs: [batchId]);
+          legacyUsed.add(batchId);
         } else {
-          await txn.insert('batches', batchValues);
+          batchId = await txn.insert('batches', batchValues);
         }
+        await _queueSyncRow(txn, 'batches', batchId);
         importedBatches++;
       }
     });
