@@ -575,6 +575,50 @@ class DatabaseHelper {
   }
 
 
+  /// Saves one multi-item receipt and deducts every item's stock atomically.
+  Future<Map<String, Object?>> sellMany(List<Map<String, Object?>> items) async {
+    if (items.isEmpty) throw Exception('ရောင်းမည့်ဆေး အနည်းဆုံးတစ်မျိုး ထည့်ပါ');
+    final db = await database;
+    return db.transaction((txn) async {
+      final now = DateTime.now().toIso8601String();
+      final receipt = 'HEIN-${DateTime.now().millisecondsSinceEpoch}';
+      var total = 0.0;
+      var totalProfit = 0.0;
+      final prepared = <Map<String, Object?>>[];
+      for (final item in items) {
+        final productId = (item['product_id'] as num).toInt();
+        final qty = (item['qty'] as num).toDouble();
+        final price = (item['price'] as num).toDouble();
+        if (qty <= 0 || price < 0) throw Exception('အရေအတွက်/ဈေးနှုန်း မမှန်ပါ');
+        final product = await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [productId], limit: 1);
+        if (product.isEmpty) throw Exception('ဆေးစာရင်းထဲတွင် မတွေ့ပါ');
+        final batches = await txn.query('batches', where: 'product_id=? AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
+        final available = batches.fold<double>(0, (sum, b) => sum + ((b['qty'] as num?)?.toDouble() ?? 0));
+        if (available < qty) throw Exception('${product.first['name']} လက်ကျန်မလုံလောက်ပါ (ကျန် $available)');
+        prepared.add({'product_id': productId, 'qty': qty, 'price': price, 'name': product.first['name'], 'batches': batches});
+        total += qty * price;
+      }
+      final saleId = await txn.insert('sales', {'created_at': now, 'total': total, 'receipt_number': receipt, 'profit': 0});
+      for (final item in prepared) {
+        var remaining = item['qty'] as double;
+        final price = item['price'] as double;
+        for (final batch in item['batches'] as List<Map<String, Object?>>) {
+          if (remaining <= 0) break;
+          final onHand = (batch['qty'] as num).toDouble();
+          final take = onHand < remaining ? onHand : remaining;
+          final cost = (batch['buying_cost'] as num?)?.toDouble() ?? 0;
+          await txn.update('batches', {'qty': onHand - take}, where: 'id=?', whereArgs: [batch['id']]);
+          await txn.insert('sale_items', {'sale_id': saleId, 'product_id': item['product_id'], 'batch_id': batch['id'], 'qty': take, 'unit_price': price, 'unit_cost': cost});
+          await txn.insert('stock_movements', {'product_id': item['product_id'], 'batch_id': batch['id'], 'kind': 'sale_out', 'qty': take, 'created_at': now});
+          totalProfit += (price - cost) * take;
+          remaining -= take;
+        }
+      }
+      await txn.update('sales', {'profit': totalProfit}, where: 'id=?', whereArgs: [saleId]);
+      return {'receipt': receipt, 'total': total, 'profit': totalProfit, 'items': prepared.map((e) => {'name': e['name'], 'qty': e['qty'], 'price': e['price'], 'line_total': (e['qty'] as double) * (e['price'] as double)}).toList()};
+    });
+  }
+
   Future<List<Map<String, Object?>>> suppliers([String query = '']) async {
     final db = await database;
     // Build the directory from the supplier master AND historical stock /
