@@ -1,0 +1,117 @@
+import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../database/database_helper.dart';
+
+class CloudSyncStatusScreen extends StatefulWidget {
+  const CloudSyncStatusScreen({super.key});
+  @override
+  State<CloudSyncStatusScreen> createState() => _CloudSyncStatusScreenState();
+}
+
+class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
+  bool loading = true;
+  String? error;
+  Map<String, Object?> status = {};
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final db = await DatabaseHelper.instance.database;
+      Future<int> count(String table) async =>
+          Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')) ?? 0;
+      final rows = await db.query('sync_state',
+          where: 'key IN (?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled']);
+      final state = <String, String>{};
+      for (final row in rows) { state[row['key'].toString()] = (row['value'] ?? '').toString(); }
+      final user = Supabase.instance.client.auth.currentUser;
+      var reachable = false;
+      String? remoteError;
+      if (user != null && (state['pharmacy_id'] ?? '').isNotEmpty) {
+        try {
+          await Supabase.instance.client.from('pharmacies')
+              .select('id').eq('id', state['pharmacy_id']!).single();
+          reachable = true;
+        } catch (e) { remoteError = e.toString(); }
+      }
+      final pending = Sqflite.firstIntValue(await db.rawQuery(
+          "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('pending','failed','in_progress')")) ?? 0;
+      if (!mounted) return;
+      setState(() {
+        status = {
+          'email': user?.email ?? 'မဝင်ရသေးပါ',
+          'pharmacy_id': state['pharmacy_id'] ?? '',
+          'device_uuid': state['device_uuid'] ?? '',
+          'reachable': reachable,
+          'remote_error': remoteError,
+          'products': 0,
+          'batches': 0,
+          'suppliers': 0,
+          'outbox': 0,
+          'pending': pending,
+          'conflicts': 0,
+        };
+        loading = false;
+      });
+      final counts = {
+        'products': await count('products'),
+        'batches': await count('batches'),
+        'suppliers': await count('suppliers'),
+        'outbox': await count('sync_outbox'),
+        'conflicts': await count('sync_conflicts'),
+      };
+      if (mounted) setState(() { status.addAll(counts); });
+    } catch (e) {
+      if (mounted) setState(() { error = e.toString(); loading = false; });
+    }
+  }
+
+  Widget _line(String title, String value, {bool good = false}) => ListTile(
+    dense: true, title: Text(title),
+    trailing: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 190),
+      child: Text(value, textAlign: TextAlign.end,
+        style: TextStyle(fontWeight: FontWeight.w600,
+          color: good ? Colors.green.shade700 : null))),
+  );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Cloud Sync အခြေအနေ'),
+      actions: [IconButton(onPressed: loading ? null : _load,
+        tooltip: 'ပြန်စစ်ရန်', icon: const Icon(Icons.refresh))]),
+    body: loading ? const Center(child: CircularProgressIndicator())
+      : error != null ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(error!)))
+      : ListView(padding: const EdgeInsets.all(16), children: [
+        Card(child: Column(children: [
+          _line('Cloud အကောင့်', '${status['email']}'),
+          _line('ဆေးဆိုင်ချိတ်ဆက်မှု', (status['pharmacy_id'] ?? '') == '' ? 'မချိတ်ဆက်ရသေး' : 'ချိတ်ဆက်ထားသည်',
+            good: (status['pharmacy_id'] ?? '') != ''),
+          _line('Cloud ဆက်သွယ်မှု', status['reachable'] == true ? 'အောင်မြင်' : 'မစစ်ဆေးနိုင်သေး',
+            good: status['reachable'] == true),
+          _line('Device ID', '${status['device_uuid']}'),
+        ])),
+        const SizedBox(height: 12),
+        const Text('ဒီဖုန်းရှိ Local Data', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        Card(child: Column(children: [
+          _line('ဆေးအမျိုးအစား', '${status['products'] ?? 0}'),
+          _line('Stock Batch', '${status['batches'] ?? 0}'),
+          _line('Supplier', '${status['suppliers'] ?? 0}'),
+        ])),
+        const SizedBox(height: 12),
+        const Text('Sync Queue', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        Card(child: Column(children: [
+          _line('Queue စုစုပေါင်း', '${status['outbox'] ?? 0}'),
+          _line('ပို့ရန်ကျန်', '${status['pending'] ?? 0}'),
+          _line('Conflict', '${status['conflicts'] ?? 0}'),
+        ])),
+        const SizedBox(height: 12),
+        const Card(child: Padding(padding: EdgeInsets.all(16), child: Text(
+          'သတိပြုရန် — ဒီအဆင့်မှာ Cloud သို့ ဆေးစာရင်း/အရောင်းအဝယ် Data မပို့သေးပါ။ '
+          'Local Data ကို မဖျက်ပါ။ UUID mapping နှင့် Transaction အလိုက် Sync Worker ကို နောက်တစ်ဆင့်တွင် ချိတ်ဆက်မည်။'))),
+        if (status['remote_error'] != null) SelectableText('Cloud စစ်ဆေးမှု: ${status['remote_error']}'),
+      ]),
+  );
+}
