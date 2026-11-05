@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/database_helper.dart';
+import '../services/catalogue_sync_service.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -11,6 +12,7 @@ class CloudSyncStatusScreen extends StatefulWidget {
 
 class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
+  bool uploadingCatalogue = false;
   String? error;
   Map<String, Object?> status = {};
 
@@ -84,6 +86,42 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
+  Future<void> _startCatalogueUpload() async {
+    final preview = await CatalogueSyncService.instance.preview();
+    if (!mounted) return;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Catalogue Data ကို Cloud သို့ တင်မည်'),
+        content: Text(
+          'အောက်ပါ Data များကို ချိတ်ဆက်ထားသော Cloud ဆေးဆိုင်သို့ Upload လုပ်ပါမည်။\\n\\n'
+          'Supplier: ${preview['suppliers']}\\n'
+          'ဆေးအမျိုးအစား: ${preview['products']}\\n'
+          'Stock Batch: ${preview['batches']}\\n\\n'
+          'အရောင်း၊ အဝယ်၊ အသုံးစရိတ်နှင့် Stock Movement မှတ်တမ်းများကို ယခုအဆင့်တွင် မတင်ပါ။ '
+          'ဆက်လုပ်ရန် အတည်ပြုပါ။'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('မလုပ်သေးပါ')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Upload အတည်ပြုမည်')),
+        ],
+      ),
+    );
+    if (approved != true || !mounted) return;
+    setState(() { uploadingCatalogue = true; error = null; });
+    try {
+      final result = await CatalogueSyncService.instance.uploadCatalogue();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Catalogue Sync: ${result['status'] ?? 'ပြီးပါပြီ'}')),
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) setState(() { error = 'Catalogue Upload မအောင်မြင်ပါ: $e'; });
+    } finally {
+      if (mounted) setState(() { uploadingCatalogue = false; });
+    }
+  }
+
   Widget _line(String title, String value, {bool good = false}) => ListTile(
     dense: true, title: Text(title),
     trailing: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 190),
@@ -122,6 +160,22 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('ပို့ရန်ကျန်', '${status['pending'] ?? 0}'),
           _line('Conflict', '${status['conflicts'] ?? 0}'),
         ])),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Catalogue Cloud Upload', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Supplier၊ ဆေးအမျိုးအစားနှင့် Stock Batch များကိုသာ Upload လုပ်မည်။ အရောင်း/အဝယ်မှတ်တမ်းများ မပါဝင်ပါ။'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: uploadingCatalogue || status['reachable'] != true ? null : _startCatalogueUpload,
+              icon: uploadingCatalogue ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.cloud_upload_outlined),
+              label: Text(uploadingCatalogue ? 'Upload လုပ်နေသည်...' : 'Catalogue Upload စတင်ရန်'),
+            ),
+          ],
+        ))),
+        if (error != null) Padding(padding: const EdgeInsets.all(8), child: Text(error!, style: const TextStyle(color: Colors.red))),
         const SizedBox(height: 12),
         const Text('Cloud မတင်မီ Data စစ်ဆေးမှု', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
