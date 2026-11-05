@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import '../database/database_helper.dart';
 import 'barcode_scanner_screen.dart';
 import 'medicine_qr_codes_screen.dart';
+import 'multi_sale_screen.dart';
 
 class OperationsScreen extends StatefulWidget {
   final String mode;
@@ -389,6 +390,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.mode == 'Sales') return const MultiSaleScreen();
     if (widget.mode == 'Reports') return reportPage();
     return Scaffold(
       appBar: AppBar(title: Text(title)),
