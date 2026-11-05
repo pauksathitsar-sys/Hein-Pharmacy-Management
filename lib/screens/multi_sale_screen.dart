@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../database/database_helper.dart';
+import 'barcode_scanner_screen.dart';
 
 class MultiSaleScreen extends StatefulWidget {
   const MultiSaleScreen({super.key});
@@ -43,6 +44,44 @@ class _MultiSaleScreenState extends State<MultiSaleScreen> {
 
   double get total => cart.fold<double>(0, (sum, item) =>
     sum + ((item['qty'] as num).toDouble() * (item['price'] as num).toDouble()));
+
+  Future<void> scanBarcode() async {
+    final value = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
+    );
+    if (!mounted || value == null || value.trim().isEmpty) return;
+    final scanned = value.trim();
+    try {
+      final product = await DatabaseHelper.instance.productByAnyBarcode(scanned);
+      if (!mounted) return;
+      if (product == null) {
+        setState(() => search.text = scanned);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ဒီ Barcode / QR ကို ဆေးစာရင်းမှာ မတွေ့ပါ။')),
+        );
+        return;
+      }
+      final id = (product['id'] as num).toInt();
+      final exists = products.any((p) => (p['id'] as num).toInt() == id);
+      if (!exists) {
+        await loadProducts();
+      }
+      if (!mounted) return;
+      setState(() {
+        search.text = scanned;
+        selectedId = id;
+        price.text = ((product['price'] as num?)?.toString() ?? '0');
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${product['name']} ကို ရွေးချယ်ပြီးပါပြီ')),
+      );
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Scan ဖတ်မရပါ: $e')),
+      );
+    }
+  }
 
   void chooseProduct(int? id) {
     final row = products.where((p) => p['id'] == id).firstOrNull;
@@ -167,7 +206,16 @@ class _MultiSaleScreenState extends State<MultiSaleScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           TextField(controller: search, onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(labelText: 'ဆေးအမည် / Barcode ရှာရန်', prefixIcon: Icon(Icons.search), border: OutlineInputBorder())),
+            decoration: InputDecoration(
+              labelText: 'ဆေးအမည် / Barcode ရှာရန်',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: IconButton(
+                tooltip: 'Barcode / QR Scan ဖတ်ရန်',
+                onPressed: scanBarcode,
+                icon: const Icon(Icons.qr_code_scanner),
+              ),
+              border: const OutlineInputBorder(),
+            )),
           const SizedBox(height: 10),
           DropdownButtonFormField<int>(
             value: filtered.any((p) => p['id'] == selectedId) ? selectedId : null,
