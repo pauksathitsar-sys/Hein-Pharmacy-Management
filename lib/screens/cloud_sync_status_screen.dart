@@ -27,14 +27,28 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           where: 'key IN (?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled']);
       final state = <String, String>{};
       for (final row in rows) { state[row['key'].toString()] = (row['value'] ?? '').toString(); }
-      final user = Supabase.instance.client.auth.currentUser;
+      final client = Supabase.instance.client;
+      final user = client.auth.currentUser;
       var reachable = false;
+      var deviceId = state['device_uuid'] ?? '';
       String? remoteError;
       if (user != null && (state['pharmacy_id'] ?? '').isNotEmpty) {
         try {
-          await Supabase.instance.client.from('pharmacies')
+          await client.from('pharmacies')
               .select('id').eq('id', state['pharmacy_id']!).single();
           reachable = true;
+          if (deviceId.isEmpty && user != null) {
+            final devices = await client.from('devices').select('id')
+                .eq('pharmacy_id', state['pharmacy_id']!)
+                .eq('user_id', user.id).limit(1);
+            if (devices.isNotEmpty) {
+              deviceId = devices.first['id'].toString();
+              await db.insert('sync_state', {
+                'key': 'device_uuid', 'value': deviceId,
+                'updated_at': DateTime.now().toUtc().toIso8601String(),
+              }, conflictAlgorithm: ConflictAlgorithm.replace);
+            }
+          }
         } catch (e) { remoteError = e.toString(); }
       }
       final pending = Sqflite.firstIntValue(await db.rawQuery(
@@ -44,7 +58,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         status = {
           'email': user?.email ?? 'မဝင်ရသေးပါ',
           'pharmacy_id': state['pharmacy_id'] ?? '',
-          'device_uuid': state['device_uuid'] ?? '',
+          'device_uuid': deviceId,
           'reachable': reachable,
           'remote_error': remoteError,
           'products': 0,
@@ -91,7 +105,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             good: (status['pharmacy_id'] ?? '') != ''),
           _line('Cloud ဆက်သွယ်မှု', status['reachable'] == true ? 'အောင်မြင်' : 'မစစ်ဆေးနိုင်သေး',
             good: status['reachable'] == true),
-          _line('Device ID', '${status['device_uuid']}'),
+          _line('Device ID', (status['device_uuid'] ?? '').toString().isEmpty ? 'မှတ်ပုံတင်မှု မတွေ့သေးပါ' : '${status['device_uuid']}'),
         ])),
         const SizedBox(height: 12),
         const Text('ဒီဖုန်းရှိ Local Data', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
