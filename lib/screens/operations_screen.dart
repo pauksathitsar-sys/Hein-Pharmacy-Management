@@ -120,6 +120,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
       final master = workbook.tables['Master_Sheet'];
       final catalogue = workbook.tables['Sheet1'];
       final knownNames = <String>{};
+      var catalogueOnly = 0;
 
       // Support the normalized preparation workbook produced for this app:
       // Products + Stock_Batches. Keep each stock batch separate and use
@@ -202,7 +203,6 @@ class _OperationsScreenState extends State<OperationsScreen> {
 
       // Master_Sheet owns stock quantities and batches. Add only catalogue names
       // missing from it; these rows create products without inventing stock batches.
-      var catalogueOnly = 0;
       if (master != null && catalogue != null) {
         for (var rowIndex = 1; rowIndex < catalogue.rows.length; rowIndex++) {
           final row = catalogue.rows[rowIndex];
