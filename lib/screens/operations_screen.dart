@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:excel/excel.dart';
+import 'package:excel_plus/excel_plus.dart';
+import 'package:csv/csv.dart';
+import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import '../database/database_helper.dart';
 import 'barcode_scanner_screen.dart';
@@ -80,6 +82,15 @@ class _OperationsScreenState extends State<OperationsScreen> {
       final dt = (value as dynamic).asDateTimeLocal() as DateTime;
       return dt.toIso8601String().substring(0, 10);
     } catch (_) {
+      // Excel dates are sometimes stored as plain serial numbers when a cell
+      // has General/Text formatting instead of a native date style.
+      if (value is num) {
+        final serial = value.toDouble();
+        if (serial > 0 && serial < 100000) {
+          final dt = DateTime.utc(1899, 12, 30).add(Duration(milliseconds: (serial * 86400000).round()));
+          return dt.toIso8601String().substring(0, 10);
+        }
+      }
       final raw = value.toString().trim();
       if (raw.isEmpty) return null;
       final iso = DateTime.tryParse(raw);
@@ -111,9 +122,25 @@ class _OperationsScreenState extends State<OperationsScreen> {
 
   Future<void> importWorkbook() async {
     try {
-      final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx'], withData: true);
+      final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx', 'xls', 'csv'], withData: true);
       if (picked == null || picked.files.single.bytes == null) return;
-      final workbook = Excel.decodeBytes(picked.files.single.bytes!);
+      final bytes = picked.files.single.bytes!;
+      final extension = (picked.files.single.extension ?? '').toLowerCase();
+      late final Excel workbook;
+      if (extension == 'csv') {
+        final csvRows = const CsvToListConverter(eol: '\n').convert(utf8.decode(bytes, allowMalformed: true));
+        workbook = Excel.createExcel();
+        final csvSheet = workbook['Master_Sheet'];
+        for (final csvRow in csvRows) {
+          csvSheet.appendRow(csvRow.map((value) => TextCellValue(value?.toString().trim() ?? '')).toList());
+        }
+        workbook.delete('Sheet1');
+      } else {
+        // excel_plus detects XLSX and legacy XLS from their file signatures.
+        // It also tolerates the malformed/custom number-format records that
+        // caused the previous excel package to throw numFmtId errors.
+        workbook = Excel.decodeBytes(bytes);
+      }
       final rows = <Map<String, Object?>>[];
       final preparedProducts = workbook.tables['Products'];
       final preparedBatches = workbook.tables['Stock_Batches'];
