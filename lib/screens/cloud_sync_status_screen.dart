@@ -77,7 +77,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         'outbox': await count('sync_outbox'),
         'conflicts': await count('sync_conflicts'),
       };
-      if (mounted) setState(() { status.addAll(counts); });
+      final preflight = await DatabaseHelper.instance.cloudSyncPreflight();
+      if (mounted) setState(() { status.addAll(counts); status.addAll(preflight); });
     } catch (e) {
       if (mounted) setState(() { error = e.toString(); loading = false; });
     }
@@ -121,6 +122,19 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('ပို့ရန်ကျန်', '${status['pending'] ?? 0}'),
           _line('Conflict', '${status['conflicts'] ?? 0}'),
         ])),
+        const SizedBox(height: 12),
+        const Text('Cloud မတင်မီ Data စစ်ဆေးမှု', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        Card(child: Column(children: [
+          _line('UUID မရှိသော ဆေး', '${status['missing_uuid_products'] ?? 'စစ်ဆေးနေဆဲ'}'),
+          _line('UUID မရှိသော Batch', '${status['missing_uuid_batches'] ?? 'စစ်ဆေးနေဆဲ'}'),
+          _line('UUID မရှိသော Supplier', '${status['missing_uuid_suppliers'] ?? 'စစ်ဆေးနေဆဲ'}'),
+          _line('မချိတ်ဆက်မိသော Batch', '${status['orphan_batches'] ?? 'စစ်ဆေးနေဆဲ'}'),
+          _line('မချိတ်ဆက်မိသော အဝယ်စာရင်း', '${status['orphan_purchase_items'] ?? 'စစ်ဆေးနေဆဲ'}'),
+          _line('မချိတ်ဆက်မိသော အရောင်းစာရင်း', '${status['orphan_sale_items'] ?? 'စစ်ဆေးနေဆဲ'}'),
+        ])),
+        const SizedBox(height: 12),
+        const Card(child: Padding(padding: EdgeInsets.all(16), child: Text(
+          'ဒီစစ်ဆေးမှုသည် Local Database ကိုသာ ဖတ်ရှုပါသည်။ Data ပြင်ခြင်း၊ ဖျက်ခြင်း သို့မဟုတ် Cloud သို့ Upload လုပ်ခြင်း မရှိပါ။'))),
         const SizedBox(height: 12),
         const Card(child: Padding(padding: EdgeInsets.all(16), child: Text(
           'သတိပြုရန် — အပေါ်ရှိ Local Data အရေအတွက်သည် ဒီဖုန်း၏ SQLite ထဲရှိ Data ဖြစ်ပြီး Backup Restore လုပ်ထားသော Data လည်း ပါဝင်နိုင်သည်။ '
