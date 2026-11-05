@@ -15,7 +15,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 8,
+    _db = await openDatabase(path, version: 9,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -64,6 +64,11 @@ class DatabaseHelper {
         if (oldVersion < 8) {
           await db.execute('CREATE TABLE IF NOT EXISTS stock_adjustments(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL REFERENCES products(id),system_qty REAL NOT NULL,counted_qty REAL NOT NULL,difference REAL NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL)');
         }
+        if (oldVersion < 9) {
+          // Add stable cloud IDs to barcode mappings and stock adjustment history.
+          // Existing local integer IDs and all pharmacy data remain unchanged.
+          await _ensureCloudSyncSchema(db);
+        }
       });
     return _db!;
   }
@@ -83,6 +88,7 @@ class DatabaseHelper {
     const tables = [
       'products', 'batches', 'purchase_headers', 'purchase_items',
       'sales', 'sale_items', 'stock_movements', 'suppliers', 'expenses',
+      'product_barcodes', 'stock_adjustments',
     ];
     for (final table in tables) {
       final info = await db.rawQuery('PRAGMA table_info($table)');
