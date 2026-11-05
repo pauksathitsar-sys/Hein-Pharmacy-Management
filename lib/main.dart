@@ -8,6 +8,7 @@ import 'screens/operations_screen.dart';
 import 'screens/suppliers_screen.dart';
 import 'screens/backup_screen.dart';
 import 'screens/stock_adjustment_screen.dart';
+import 'screens/cloud_setup_screen.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabasePublishableKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -35,7 +36,7 @@ class HeinPharmacyApp extends StatelessWidget {
     title: 'Hein ဆေးဆိုင်',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: const Color(0xFFF8FAF9), colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF103F36))),
-    home: const PharmacyHome(),
+    home: isSupabaseConfigured ? const CloudSetupGate() : const PharmacyHome(),
   );
 }
 
