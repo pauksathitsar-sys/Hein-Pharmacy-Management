@@ -739,10 +739,13 @@ class DatabaseHelper {
     final nextMonthStart = DateTime(now.year, now.month + 1, 1).toIso8601String();
     Future<Map<String, Object?>> totals(String start, String end) async {
       final rows = await db.rawQuery(
-        '''SELECT COALESCE(SUM(s.total),0) AS sales,
-          COALESCE(SUM((si.unit_price-si.unit_cost)*si.qty),0) AS profit
-        FROM sales s LEFT JOIN sale_items si ON si.sale_id=s.id
-        WHERE s.created_at>=? AND s.created_at<?''', [start, end]);
+        '''SELECT
+          COALESCE((SELECT SUM(s.total) FROM sales s
+            WHERE s.created_at>=? AND s.created_at<?),0) AS sales,
+          COALESCE((SELECT SUM((si.unit_price-si.unit_cost)*si.qty)
+            FROM sale_items si INNER JOIN sales s ON s.id=si.sale_id
+            WHERE s.created_at>=? AND s.created_at<?),0) AS profit''',
+        [start, end, start, end]);
       return rows.first;
     }
     final day = await totals(dayStart, dayEnd);
