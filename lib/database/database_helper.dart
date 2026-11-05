@@ -502,11 +502,15 @@ class DatabaseHelper {
         throw Exception('ဒီ Barcode ကို ${duplicate.first['name']} ဆေးမှာ အသုံးပြုပြီးသားပါ');
       }
     }
-    return db.insert('products', {
-      'name': name.trim(),
-      'name_key': key,
-      'barcode': savedBarcode,
-      'min_stock': minStock,
+    return db.transaction((txn) async {
+      final id = await txn.insert('products', {
+        'name': name.trim(),
+        'name_key': key,
+        'barcode': savedBarcode,
+        'min_stock': minStock,
+      });
+      await _queueSyncRow(txn, 'products', id);
+      return id;
     });
   }
 
@@ -550,6 +554,8 @@ class DatabaseHelper {
       final systemQty = batches.fold<double>(0, (sum, row) => sum + ((row['qty'] as num?)?.toDouble() ?? 0));
       final difference = countedQty - systemQty;
       final now = DateTime.now().toIso8601String();
+      final changedBatchIds = <int>[];
+      final movementIds = <int>[];
       if (difference > 0) {
         final latest = batches.isEmpty ? <String, Object?>{} : batches.last;
         final batchId = await txn.insert('batches', {
@@ -557,10 +563,11 @@ class DatabaseHelper {
           'selling_price': latest['selling_price'] ?? 0, 'qty': difference,
           'expiry_date': null, 'supplier': null,
         });
-        await txn.insert('stock_movements', {
+        changedBatchIds.add(batchId);
+        movementIds.add(await txn.insert('stock_movements', {
           'product_id': productId, 'batch_id': batchId, 'kind': 'stock_adjustment_in',
           'qty': difference, 'created_at': now,
-        });
+        }));
       } else if (difference < 0) {
         var remove = -difference;
         for (final batch in batches.reversed) {
@@ -569,10 +576,11 @@ class DatabaseHelper {
           if (current <= 0) continue;
           final take = current < remove ? current : remove;
           await txn.update('batches', {'qty': current - take}, where: 'id=?', whereArgs: [batch['id']]);
-          await txn.insert('stock_movements', {
+          changedBatchIds.add((batch['id'] as num).toInt());
+          movementIds.add(await txn.insert('stock_movements', {
             'product_id': productId, 'batch_id': batch['id'], 'kind': 'stock_adjustment_out',
             'qty': take, 'created_at': now,
-          });
+          }));
           remove -= take;
         }
       }
@@ -580,6 +588,9 @@ class DatabaseHelper {
         'product_id': productId, 'system_qty': systemQty, 'counted_qty': countedQty,
         'difference': difference, 'reason': reason.trim(), 'created_at': now,
       });
+      for (final batchId in changedBatchIds.toSet()) { await _queueSyncRow(txn, 'batches', batchId); }
+      for (final movementId in movementIds) { await _queueSyncRow(txn, 'stock_movements', movementId); }
+      await _queueSyncRow(txn, 'stock_adjustments', id);
       return {'id': id, 'system_qty': systemQty, 'counted_qty': countedQty, 'difference': difference};
     });
   }
@@ -753,8 +764,12 @@ class DatabaseHelper {
     final db = await database;
     final clean = name.trim();
     if (clean.isEmpty) throw Exception('Supplier အမည် ဖြည့်ပါ');
-    return db.insert('suppliers', {
-      'name': clean, 'phone': phone?.trim(), 'address': address?.trim(), 'note': note?.trim(),
+    return db.transaction((txn) async {
+      final id = await txn.insert('suppliers', {
+        'name': clean, 'phone': phone?.trim(), 'address': address?.trim(), 'note': note?.trim(),
+      });
+      await _queueSyncRow(txn, 'suppliers', id);
+      return id;
     });
   }
 
@@ -771,6 +786,11 @@ class DatabaseHelper {
       }, where: 'id=?', whereArgs: [id]);
       await txn.update('batches', {'supplier': clean}, where: 'TRIM(supplier)=?', whereArgs: [oldName]);
       await txn.update('purchase_headers', {'supplier': clean}, where: 'TRIM(supplier)=?', whereArgs: [oldName]);
+      await _queueSyncRow(txn, 'suppliers', id);
+      final changedBatches = await txn.query('batches', columns: ['id'], where: 'TRIM(supplier)=?', whereArgs: [clean]);
+      for (final row in changedBatches) { await _queueSyncRow(txn, 'batches', (row['id'] as num).toInt()); }
+      final changedPurchases = await txn.query('purchase_headers', columns: ['id'], where: 'TRIM(supplier)=?', whereArgs: [clean]);
+      for (final row in changedPurchases) { await _queueSyncRow(txn, 'purchase_headers', (row['id'] as num).toInt()); }
     });
   }
 
@@ -786,12 +806,29 @@ class DatabaseHelper {
     if (((used.first['total'] as num?)?.toInt() ?? 0) > 0) {
       throw Exception('ဝယ်ယူမှု/Stock မှတ်တမ်းရှိသော Supplier ကို ဖျက်မရပါ။ အမည်နှင့်အချက်အလက်ကိုသာ ပြင်နိုင်ပါသည်။');
     }
-    await db.delete('suppliers', where: 'id=?', whereArgs: [id]);
+    await db.transaction((txn) async {
+      final rows = await txn.query('suppliers', where: 'id=?', whereArgs: [id], limit: 1);
+      if (rows.isEmpty) return;
+      final row = Map<String, Object?>.from(rows.first);
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isEmpty) throw StateError('Supplier Sync ID မရှိပါ');
+      final now = DateTime.now().toUtc().toIso8601String();
+      await txn.update('suppliers', {'deleted_at': now, 'sync_status': 'pending', 'sync_updated_at': now}, where: 'id=?', whereArgs: [id]);
+      final payload = await txn.query('suppliers', where: 'id=?', whereArgs: [id], limit: 1);
+      await txn.insert('sync_outbox', {
+        'operation_uuid': const Uuid().v4(), 'entity_type': 'suppliers',
+        'entity_uuid': uuid, 'operation': 'delete', 'payload': jsonEncode(payload.first),
+        'created_at': now, 'status': 'pending',
+      });
+    });
   }
 
   Future<void> addExpense({required String category, required double amount, String? description}) async {
     final db = await database;
-    await db.insert('expenses', {'category': category, 'amount': amount, 'description': description, 'created_at': DateTime.now().toIso8601String()});
+    await db.transaction((txn) async {
+      final id = await txn.insert('expenses', {'category': category, 'amount': amount, 'description': description, 'created_at': DateTime.now().toIso8601String()});
+      await _queueSyncRow(txn, 'expenses', id);
+    });
   }
 
   Future<Map<String, double>> report() async {
