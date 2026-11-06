@@ -25,6 +25,40 @@ class CatalogueSyncService {
   }
   CatalogueSyncService._();
   static final instance = CatalogueSyncService._();
+  
+  Future<List<Map<String, Object?>>> invalidExpiryBatches() async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.rawQuery('''
+      SELECT b.id, b.expiry_date, p.name AS product_name
+      FROM batches b
+      INNER JOIN products p ON p.id = b.product_id
+      WHERE b.expiry_date IS NOT NULL AND TRIM(b.expiry_date) <> ''
+      ORDER BY p.name COLLATE NOCASE, b.id
+    ''');
+    return rows.where((row) =>
+      _invalidDate(row['expiry_date']?.toString()) != null
+    ).map((row) => Map<String, Object?>.from(row)).toList();
+  }
+
+  Future<void> updateBatchExpiryDates(Map<int, DateTime> corrections) async {
+    if (corrections.isEmpty) return;
+    final db = await DatabaseHelper.instance.database;
+    await db.transaction((txn) async {
+      for (final entry in corrections.entries) {
+        final date = entry.value;
+        final value = '${date.year.toString().padLeft(4, '0')}-'
+            '${date.month.toString().padLeft(2, '0')}-'
+            '${date.day.toString().padLeft(2, '0')}';
+        await txn.update('batches', {
+          'expiry_date': value,
+          'sync_updated_at': DateTime.now().toUtc().toIso8601String(),
+          'sync_status': 'pending',
+          'sync_version': 2,
+        }, where: 'id = ?', whereArgs: [entry.key]);
+      }
+    });
+  }
+
 
   Future<Map<String, int>> preview() async {
     final db = await DatabaseHelper.instance.database;
