@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/database_helper.dart';
 import '../services/android_outbox_sync_service.dart';
+import '../services/android_cloud_pull_service.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -13,6 +14,7 @@ class CloudSyncStatusScreen extends StatefulWidget {
 class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
+  bool pulling = false;
   String? error;
   Map<String, Object?> status = {};
 
@@ -87,6 +89,31 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
+  Future<void> _pullNow() async {
+    if (pulling) return;
+    setState(() => pulling = true);
+    try {
+      final result = await AndroidCloudPullService.instance.pullCatalogue();
+      if (!mounted) return;
+      final message = result['status'] == 'busy'
+          ? 'Pull လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်'
+          : 'Cloud မှဖတ်ယူ: ${result['received']} ခု၊ Local ထည့်/ပြင်: ${result['updated']} ခု၊ '
+              'Conflict: ${result['conflicts']} ခု';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Cloud မှ Data ပြန်ယူမအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => pulling = false);
+    }
+  }
+
   Future<void> _syncNow() async {
     if (syncing) return;
     setState(() => syncing = true);
@@ -143,6 +170,27 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('Stock Batch', '${status['batches'] ?? 0}'),
           _line('Supplier', '${status['suppliers'] ?? 0}'),
         ])),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Cloud မှ Data ပြန်ယူခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text(
+              'ယခုအဆင့်တွင် Supplier နှင့် ဆေးအမျိုးအစားစာရင်းများကိုသာ Cloud မှ ဖတ်ယူပါမည်။ '
+              'Local မှာ မတင်ရသေးသော ပြင်ဆင်ချက်များကို မအစားထိုးဘဲ Conflict အဖြစ် မှတ်တမ်းတင်ပါမည်။ '
+              'Stock Batch၊ အရောင်း/အဝယ်နှင့် လက်ကျန်ပမာဏများကို မပြောင်းလဲပါ။',
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: pulling || loading ? null : _pullNow,
+              icon: pulling
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.download),
+              label: Text(pulling ? 'Cloud မှယူနေသည်...' : 'Cloud မှ Data ပြန်ယူရန်'),
+            ),
+          ],
+        ))),
         const SizedBox(height: 12),
         const Text('Sync Queue', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
