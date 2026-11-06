@@ -294,9 +294,9 @@ class AndroidCloudPullService {
         .toString().trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
     final localProducts = await db.query('products',
-        columns: ['id', 'name', 'name_key', 'barcode', 'cloud_uuid']);
+        columns: ['id', 'name', 'name_key', 'barcode', 'cloud_uuid', 'sync_status']);
     final localSuppliers = await db.query('suppliers',
-        columns: ['id', 'name', 'cloud_uuid']);
+        columns: ['id', 'name', 'cloud_uuid', 'sync_status']);
     final productsByBarcode = <String, List<Map<String, Object?>>>{};
     final productsByName = <String, List<Map<String, Object?>>>{};
     for (final row in localProducts) {
@@ -320,6 +320,9 @@ class AndroidCloudPullService {
     var productMatches = 0;
     var productAmbiguous = 0;
     var productMissing = 0;
+    var productAlreadyLinked = 0;
+    var productLocalPending = 0;
+    var productLocalSynced = 0;
     final productCandidates = <Map<String, dynamic>>[];
     var offset = 0;
     while (true) {
@@ -339,12 +342,23 @@ class AndroidCloudPullService {
             ? byBarcode : (productsByName[name] ?? []);
         if (candidates.length == 1) {
           productMatches++;
+          final localStatus = (candidates.first['sync_status'] ?? 'local').toString();
+          final localCloudId = (candidates.first['cloud_uuid'] ?? '').toString();
+          if (localCloudId == (row['id'] ?? '').toString()) {
+            productAlreadyLinked++;
+          } else if (localStatus == 'synced') {
+            productLocalSynced++;
+          } else {
+            productLocalPending++;
+          }
           if (productCandidates.length < 100) {
             productCandidates.add({
               'cloud_id': row['id']?.toString() ?? '',
               'cloud_name': row['name']?.toString() ?? '',
               'local_id': candidates.first['id']?.toString() ?? '',
               'local_name': candidates.first['name']?.toString() ?? '',
+              'local_sync_status': localStatus,
+              'local_cloud_uuid': localCloudId,
               'match_method': byBarcode.isNotEmpty ? 'Barcode' : 'Name',
             });
           }
@@ -362,6 +376,9 @@ class AndroidCloudPullService {
     var supplierMatches = 0;
     var supplierAmbiguous = 0;
     var supplierMissing = 0;
+    var supplierAlreadyLinked = 0;
+    var supplierLocalPending = 0;
+    var supplierLocalSynced = 0;
     final supplierCandidates = <Map<String, dynamic>>[];
     offset = 0;
     while (true) {
@@ -374,12 +391,23 @@ class AndroidCloudPullService {
         final candidates = suppliersByName[normalize(row['name'])] ?? [];
         if (candidates.length == 1) {
           supplierMatches++;
+          final localStatus = (candidates.first['sync_status'] ?? 'local').toString();
+          final localCloudId = (candidates.first['cloud_uuid'] ?? '').toString();
+          if (localCloudId == (row['id'] ?? '').toString()) {
+            supplierAlreadyLinked++;
+          } else if (localStatus == 'synced') {
+            supplierLocalSynced++;
+          } else {
+            supplierLocalPending++;
+          }
           if (supplierCandidates.length < 100) {
             supplierCandidates.add({
               'cloud_id': row['id']?.toString() ?? '',
               'cloud_name': row['name']?.toString() ?? '',
               'local_id': candidates.first['id']?.toString() ?? '',
               'local_name': candidates.first['name']?.toString() ?? '',
+              'local_sync_status': localStatus,
+              'local_cloud_uuid': localCloudId,
               'match_method': 'Name',
             });
           }
@@ -398,10 +426,16 @@ class AndroidCloudPullService {
       'product_name_matches': productMatches,
       'product_ambiguous': productAmbiguous,
       'product_unmatched': productMissing,
+      'product_already_linked': productAlreadyLinked,
+      'product_local_synced': productLocalSynced,
+      'product_local_pending': productLocalPending,
       'cloud_suppliers': cloudSuppliers,
       'supplier_name_matches': supplierMatches,
       'supplier_ambiguous': supplierAmbiguous,
       'supplier_unmatched': supplierMissing,
+      'supplier_already_linked': supplierAlreadyLinked,
+      'supplier_local_synced': supplierLocalSynced,
+      'supplier_local_pending': supplierLocalPending,
       'product_candidates': productCandidates,
       'supplier_candidates': supplierCandidates,
     };
