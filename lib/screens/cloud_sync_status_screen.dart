@@ -15,6 +15,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
   bool pulling = false;
+  bool batchPreviewing = false;
+  Map<String, int> batchPreview = {};
   String? error;
   Map<String, Object?> status = {};
   List<Map<String, Object?>> conflictRows = [];
@@ -121,6 +123,27 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
+  Future<void> _previewBatches() async {
+    if (batchPreviewing) return;
+    setState(() => batchPreviewing = true);
+    try {
+      final result = await AndroidCloudPullService.instance.previewBatchPull();
+      if (!mounted) return;
+      setState(() => batchPreview = result);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cloud Batch စစ်ဆေးမှု ပြီးပါပြီ။ Local Stock ကို မပြောင်းလဲထားပါ။')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Batch စစ်ဆေးမှု မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => batchPreviewing = false);
+    }
+  }
+
   Future<void> _syncNow() async {
     if (syncing) return;
     setState(() => syncing = true);
@@ -196,6 +219,35 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                   : const Icon(Icons.download),
               label: Text(pulling ? 'Cloud မှယူနေသည်...' : 'Cloud မှ Data ပြန်ယူရန်'),
             ),
+          ],
+        ))),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Cloud Stock Batch စစ်ဆေးမှု', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text(
+              'Cloud ထဲရှိ Batch များကို Local ဆေးစာရင်းနှင့် Supplier UUID များဖြင့်သာ တိုက်စစ်ပါမည်။ '
+              'ယခုအဆင့်တွင် Batch အသစ်ထည့်ခြင်း၊ လက်ကျန်ပမာဏပြင်ခြင်း သို့မဟုတ် Stock Movement ပြုလုပ်ခြင်း မရှိပါ။',
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: batchPreviewing || loading ? null : _previewBatches,
+              icon: batchPreviewing
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.fact_check_outlined),
+              label: Text(batchPreviewing ? 'စစ်ဆေးနေသည်...' : 'Cloud Batch ကို စစ်ဆေးရန်'),
+            ),
+            if (batchPreview.isNotEmpty) ...[
+              const Divider(),
+              _line('Cloud Batch စုစုပေါင်း', '${batchPreview['cloud_batches'] ?? 0}'),
+              _line('Product UUID ကိုက်ညီ', '${batchPreview['mapped_products'] ?? 0}', good: true),
+              _line('Product မတွေ့', '${batchPreview['missing_products'] ?? 0}'),
+              _line('Supplier မတွေ့', '${batchPreview['missing_suppliers'] ?? 0}'),
+              _line('Local တွင် ရှိပြီးသား', '${batchPreview['already_present'] ?? 0}'),
+              _line('Product ချိတ်ဆက်မှုအရ စစ်ဆေးနိုင်', '${batchPreview['eligible_preview'] ?? 0}'),
+            ],
           ],
         ))),
         const SizedBox(height: 12),
