@@ -266,18 +266,24 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('ဆေးအမည်/Barcode တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['product_name_matches'] ?? 0}'),
               _line('ဆေးအမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['product_ambiguous'] ?? 0}'),
               _line('Local ဆေး မတွေ့', '${identityPreview['product_unmatched'] ?? 0}'),
+              _line('UUID ချိတ်ပြီးသား ဆေး', '${identityPreview['product_already_linked'] ?? 0}'),
+              _line('Local Synced ဆေး (ပြန်လည်စစ်ရန်)', '${identityPreview['product_local_synced'] ?? 0}'),
+              _line('Local Pending/အခြားအခြေအနေ ဆေး', '${identityPreview['product_local_pending'] ?? 0}'),
               const Divider(),
               _line('Cloud Supplier စုစုပေါင်း', '${identityPreview['cloud_suppliers'] ?? 0}'),
               _line('Supplier အမည် တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['supplier_name_matches'] ?? 0}'),
               _line('Supplier အမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['supplier_ambiguous'] ?? 0}'),
               _line('Local Supplier မတွေ့', '${identityPreview['supplier_unmatched'] ?? 0}'),
+              _line('UUID ချိတ်ပြီးသား Supplier', '${identityPreview['supplier_already_linked'] ?? 0}'),
+              _line('Local Synced Supplier (ပြန်လည်စစ်ရန်)', '${identityPreview['supplier_local_synced'] ?? 0}'),
+              _line('Local Pending/အခြားအခြေအနေ Supplier', '${identityPreview['supplier_local_pending'] ?? 0}'),
               if ((identityPreview['product_candidates'] as List?)?.isNotEmpty == true) ...[
                 const Divider(),
                 const Text('ဆေးအမည်/Barcode ကိုက်ညီသော နမူနာ (အများဆုံး 100 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
                 ...((identityPreview['product_candidates'] as List).cast<Map<String, dynamic>>().map((item) => ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: Text('${item['cloud_name']}'),
-                  subtitle: Text('${item['match_method']} ကိုက်ညီ • Local #${item['local_id']}'),
+                  subtitle: Text('${item['match_method']} ကိုက်ညီ • Local #${item['local_id']} • ${item['local_sync_status']}'),
                   children: [
                     ListTile(dense: true, title: const Text('Cloud UUID'), subtitle: SelectableText('${item['cloud_id']}')),
                     ListTile(dense: true, title: const Text('Local ID / အမည်'), subtitle: Text('#${item['local_id']} • ${item['local_name']}')),
@@ -290,7 +296,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                 ...((identityPreview['supplier_candidates'] as List).cast<Map<String, dynamic>>().map((item) => ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: Text('${item['cloud_name']}'),
-                  subtitle: Text('Local #${item['local_id']} • ${item['local_name']}'),
+                  subtitle: Text('Local #${item['local_id']} • ${item['local_name']} • ${item['local_sync_status']}'),
                   children: [
                     ListTile(dense: true, title: const Text('Cloud UUID'), subtitle: SelectableText('${item['cloud_id']}')),
                   ],
