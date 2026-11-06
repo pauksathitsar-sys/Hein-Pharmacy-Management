@@ -170,15 +170,14 @@ class AndroidCloudPullService {
     }
   }
 
-  /// Read-only preflight for a future batch pull. It never writes stock data.
-  /// A batch is considered eligible only when its product identity exists locally.
-  Future<Map<String, int>> previewBatchPull({int pageSize = 200}) async {
+  /// Read-only batch dependency audit. Compares Cloud FK values against
+  /// Cloud parent IDs and local cloud_uuid values; never changes local data.
+  Future<Map<String, dynamic>> previewBatchPull({int pageSize = 200}) async {
     final client = Supabase.instance.client;
     final user = client.auth.currentUser;
     if (user == null) {
       throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
     }
-
     final db = await DatabaseHelper.instance.database;
     final stateRows = await db.query(
       'sync_state',
@@ -201,62 +200,124 @@ class AndroidCloudPullService {
       throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
     }
 
-    final products = await db.query('products', columns: ['cloud_uuid']);
-    final suppliers = await db.query('suppliers', columns: ['cloud_uuid']);
-    final batches = await db.query('batches',
+    final localProducts = await db.query('products', columns: ['cloud_uuid']);
+    final localSuppliers = await db.query('suppliers', columns: ['cloud_uuid']);
+    final localBatches = await db.query('batches',
         columns: ['cloud_uuid', 'sync_status']);
-    final productIds = products.map((r) => (r['cloud_uuid'] ?? '').toString())
-        .where((v) => v.isNotEmpty).toSet();
-    final supplierIds = suppliers.map((r) => (r['cloud_uuid'] ?? '').toString())
-        .where((v) => v.isNotEmpty).toSet();
-    final batchIds = batches.map((r) => (r['cloud_uuid'] ?? '').toString())
-        .where((v) => v.isNotEmpty).toSet();
-    final localUnsyncedBatches = batches.where((r) =>
-        (r['sync_status'] ?? 'local').toString() != 'synced').length;
+    final localProductIds = localProducts.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
+    final localSupplierIds = localSuppliers.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
+    final localBatchIds = localBatches.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
+    final localUnsynced = localBatches.where((r) => (r['sync_status'] ?? 'local').toString() != 'synced').length;
 
-    var remoteCount = 0;
-    var mappedProducts = 0;
-    var missingProducts = 0;
-    var missingSuppliers = 0;
+    final cloudProductIds = <String>{};
+    var cloudProductOffset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('products').select('id')
+          .eq('pharmacy_id', pharmacyId).order('id')
+          .range(cloudProductOffset, cloudProductOffset + pageSize - 1);
+      for (final row in rows) {
+        cloudProductIds.add((row['id'] ?? '').toString());
+      }
+      if (rows.length < pageSize) break;
+      cloudProductOffset += pageSize;
+    }
+    final cloudSupplierIds = <String>{};
+    var cloudSupplierOffset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('suppliers').select('id')
+          .eq('pharmacy_id', pharmacyId).order('id')
+          .range(cloudSupplierOffset, cloudSupplierOffset + pageSize - 1);
+      for (final row in rows) {
+        cloudSupplierIds.add((row['id'] ?? '').toString());
+      }
+      if (rows.length < pageSize) break;
+      cloudSupplierOffset += pageSize;
+    }
+
+    var cloudBatches = 0;
+    var productMappedLocal = 0;
+    var productMissingLocal = 0;
+    var productFkValidCloud = 0;
+    var productFkOrphanCloud = 0;
+    var supplierMappedLocal = 0;
+    var supplierMissingLocal = 0;
+    var supplierFkValidCloud = 0;
+    var supplierFkOrphanCloud = 0;
     var alreadyPresent = 0;
-    var eligible = 0;
+    final missingProductSamples = <Map<String, String>>[];
+    final missingSupplierSamples = <Map<String, String>>[];
     var offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('batches')
-          .select('id,product_id,supplier_id')
-          .eq('pharmacy_id', pharmacyId)
-          .order('id')
+          .select('id,product_id,supplier_id,supplier_name_snapshot')
+          .eq('pharmacy_id', pharmacyId).order('id')
           .range(offset, offset + pageSize - 1);
       for (final value in rows) {
         final row = Map<String, dynamic>.from(value as Map);
-        remoteCount++;
+        cloudBatches++;
+        final batchId = (row['id'] ?? '').toString();
         final productId = (row['product_id'] ?? '').toString();
         final supplierId = (row['supplier_id'] ?? '').toString();
-        final productMapped = productIds.contains(productId);
-        final supplierMapped = supplierId.isEmpty || supplierIds.contains(supplierId);
-        if (productMapped) {
-          mappedProducts++;
+        if (cloudProductIds.contains(productId)) {
+          productFkValidCloud++;
         } else {
-          missingProducts++;
+          productFkOrphanCloud++;
         }
-        if (!supplierMapped) missingSuppliers++;
-        if (batchIds.contains((row['id'] ?? '').toString())) {
-          alreadyPresent++;
+        if (localProductIds.contains(productId)) {
+          productMappedLocal++;
+        } else {
+          productMissingLocal++;
+          if (missingProductSamples.length < 10) {
+            missingProductSamples.add({
+              'batch_id': batchId,
+              'product_id': productId,
+              'cloud_parent_exists': cloudProductIds.contains(productId).toString(),
+            });
+          }
         }
-        if (productMapped && supplierMapped) eligible++;
+        if (supplierId.isEmpty) {
+          supplierMappedLocal++;
+        } else {
+          if (cloudSupplierIds.contains(supplierId)) {
+            supplierFkValidCloud++;
+          } else {
+            supplierFkOrphanCloud++;
+          }
+          if (localSupplierIds.contains(supplierId)) {
+            supplierMappedLocal++;
+          } else {
+            supplierMissingLocal++;
+            if (missingSupplierSamples.length < 10) {
+              missingSupplierSamples.add({
+                'batch_id': batchId,
+                'supplier_id': supplierId,
+                'supplier_name': (row['supplier_name_snapshot'] ?? '').toString(),
+                'cloud_parent_exists': cloudSupplierIds.contains(supplierId).toString(),
+              });
+            }
+          }
+        }
+        if (localBatchIds.contains(batchId)) alreadyPresent++;
       }
       if (rows.length < pageSize) break;
       offset += pageSize;
     }
 
     return {
-      'cloud_batches': remoteCount,
-      'mapped_products': mappedProducts,
-      'missing_products': missingProducts,
-      'missing_suppliers': missingSuppliers,
+      'cloud_batches': cloudBatches,
+      'mapped_products': productMappedLocal,
+      'missing_products': productMissingLocal,
+      'cloud_product_fk_valid': productFkValidCloud,
+      'cloud_product_fk_orphan': productFkOrphanCloud,
+      'mapped_suppliers': supplierMappedLocal,
+      'missing_suppliers': supplierMissingLocal,
+      'cloud_supplier_fk_valid': supplierFkValidCloud,
+      'cloud_supplier_fk_orphan': supplierFkOrphanCloud,
       'already_present': alreadyPresent,
-      'eligible_preview': eligible,
-      'local_unsynced_batches': localUnsyncedBatches,
+      'eligible_preview': cloudBatches - productMissingLocal - supplierMissingLocal,
+      'local_unsynced_batches': localUnsynced,
+      'missing_product_samples': missingProductSamples,
+      'missing_supplier_samples': missingSupplierSamples,
     };
   }
 
