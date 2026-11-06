@@ -16,7 +16,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool syncing = false;
   bool pulling = false;
   bool batchPreviewing = false;
+  bool identityPreviewing = false;
   Map<String, int> batchPreview = {};
+  Map<String, int> identityPreview = {};
   String? error;
   Map<String, Object?> status = {};
   List<Map<String, Object?>> conflictRows = [];
@@ -144,6 +146,28 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
+  Future<void> _previewIdentityMatches() async {
+    if (identityPreviewing) return;
+    setState(() => identityPreviewing = true);
+    try {
+      final result = await AndroidCloudPullService.instance
+          .previewCatalogueIdentityMatches();
+      if (!mounted) return;
+      setState(() => identityPreview = result);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Product/Supplier အမည်တိုက်စစ်မှု ပြီးပါပြီ။ Local Data မပြောင်းလဲထားပါ။')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('အမည်တိုက်စစ်မှု မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => identityPreviewing = false);
+    }
+  }
+
   Future<void> _syncNow() async {
     if (syncing) return;
     setState(() => syncing = true);
@@ -219,6 +243,35 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                   : const Icon(Icons.download),
               label: Text(pulling ? 'Cloud မှယူနေသည်...' : 'Cloud မှ Data ပြန်ယူရန်'),
             ),
+          ],
+        ))),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Product / Supplier အမည်တိုက်စစ်မှု (Read-only)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Cloud UUID နဲ့ Local UUID မတူသော်လည်း Barcode သို့မဟုတ် အမည်တူညီမှုရှိမရှိကို စစ်ဆေးပါမည်။ အမည်တူရုံဖြင့် UUID မချိတ်ပါ၊ Local Data နှင့် Stock ကိုလည်း မပြောင်းလဲပါ။'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: identityPreviewing || loading ? null : _previewIdentityMatches,
+              icon: identityPreviewing
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.manage_search),
+              label: Text(identityPreviewing ? 'တိုက်စစ်နေသည်...' : 'အမည် / Barcode တိုက်စစ်ရန်'),
+            ),
+            if (identityPreview.isNotEmpty) ...[
+              const Divider(),
+              _line('Cloud ဆေးစာရင်း', '${identityPreview['cloud_products'] ?? 0}'),
+              _line('ဆေးအမည်/Barcode တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['product_name_matches'] ?? 0}'),
+              _line('ဆေးအမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['product_ambiguous'] ?? 0}'),
+              _line('Local ဆေး မတွေ့', '${identityPreview['product_unmatched'] ?? 0}'),
+              const Divider(),
+              _line('Cloud Supplier စုစုပေါင်း', '${identityPreview['cloud_suppliers'] ?? 0}'),
+              _line('Supplier အမည် တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['supplier_name_matches'] ?? 0}'),
+              _line('Supplier အမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['supplier_ambiguous'] ?? 0}'),
+              _line('Local Supplier မတွေ့', '${identityPreview['supplier_unmatched'] ?? 0}'),
+            ],
           ],
         ))),
         const SizedBox(height: 12),
