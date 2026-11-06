@@ -247,6 +247,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('Supplier မတွေ့', '${batchPreview['missing_suppliers'] ?? 0}'),
               _line('Local တွင် ရှိပြီးသား', '${batchPreview['already_present'] ?? 0}'),
               _line('Product ချိတ်ဆက်မှုအရ စစ်ဆေးနိုင်', '${batchPreview['eligible_preview'] ?? 0}'),
+              _line('Local မ Sync ရသေးသော Batch', '${batchPreview['local_unsynced_batches'] ?? 0}'),
             ],
           ],
         ))),
