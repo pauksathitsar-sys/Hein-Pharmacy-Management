@@ -245,10 +245,17 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             const SizedBox(height: 8),
             const Text('Supplier၊ ဆေးအမျိုးအစားနှင့် Stock Batch များကိုသာ Upload လုပ်မည်။ အရောင်း/အဝယ်မှတ်တမ်းများ မပါဝင်ပါ။'),
             const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            const Text(
+              'လက်ရှိတွင် Full Sync လုပ်ငန်းစဉ် မပြီးသေးသောကြောင့် Cloud Upload ကို ယာယီပိတ်ထားပါသည်။ '
+              'Local Data ကို မထိခိုက်စေရန်နှင့် Stock အချက်အလက် မမှားစေရန် စမ်းသပ်မှုများပြီးမှ ဖွင့်ပါမည်။',
+              style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: uploadingCatalogue || status['reachable'] != true ? null : _startCatalogueUpload,
-              icon: uploadingCatalogue ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.cloud_upload_outlined),
-              label: Text(uploadingCatalogue ? 'Upload လုပ်နေသည်...' : 'Catalogue Upload စတင်ရန်'),
+              onPressed: null,
+              icon: const Icon(Icons.lock_outline),
+              label: const Text('Full Sync အတည်ပြုပြီးမှ ဖွင့်မည်'),
             ),
           ],
         ))),
