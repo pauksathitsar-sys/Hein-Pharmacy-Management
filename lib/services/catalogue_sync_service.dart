@@ -49,11 +49,15 @@ class CatalogueSyncService {
         final value = '${date.year.toString().padLeft(4, '0')}-'
             '${date.month.toString().padLeft(2, '0')}-'
             '${date.day.toString().padLeft(2, '0')}';
+        final existing = await txn.query('batches',
+            columns: ['sync_version'], where: 'id = ?', whereArgs: [entry.key], limit: 1);
+        if (existing.isEmpty) continue;
+        final version = (existing.first['sync_version'] as num?)?.toInt() ?? 1;
         await txn.update('batches', {
           'expiry_date': value,
           'sync_updated_at': DateTime.now().toUtc().toIso8601String(),
           'sync_status': 'pending',
-          'sync_version': 2,
+          'sync_version': version + 1,
         }, where: 'id = ?', whereArgs: [entry.key]);
       }
     });
