@@ -170,6 +170,90 @@ class AndroidCloudPullService {
     }
   }
 
+  /// Read-only preflight for a future batch pull. It never writes stock data.
+  /// A batch is considered eligible only when its product identity exists locally.
+  Future<Map<String, int>> previewBatchPull({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) {
+      throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    }
+
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query(
+      'sync_state',
+      where: 'key IN (?, ?)',
+      whereArgs: ['pharmacy_id', 'device_uuid'],
+    );
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) {
+      throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+    }
+
+    final products = await db.query('products', columns: ['cloud_uuid']);
+    final suppliers = await db.query('suppliers', columns: ['cloud_uuid']);
+    final batches = await db.query('batches', columns: ['cloud_uuid']);
+    final productIds = products.map((r) => (r['cloud_uuid'] ?? '').toString())
+        .where((v) => v.isNotEmpty).toSet();
+    final supplierIds = suppliers.map((r) => (r['cloud_uuid'] ?? '').toString())
+        .where((v) => v.isNotEmpty).toSet();
+    final batchIds = batches.map((r) => (r['cloud_uuid'] ?? '').toString())
+        .where((v) => v.isNotEmpty).toSet();
+
+    var remoteCount = 0;
+    var mappedProducts = 0;
+    var missingProducts = 0;
+    var missingSuppliers = 0;
+    var alreadyPresent = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('batches')
+          .select('id,product_id,supplier_id')
+          .eq('pharmacy_id', pharmacyId)
+          .order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        final row = Map<String, dynamic>.from(value as Map);
+        remoteCount++;
+        final productId = (row['product_id'] ?? '').toString();
+        final supplierId = (row['supplier_id'] ?? '').toString();
+        if (productIds.contains(productId)) {
+          mappedProducts++;
+        } else {
+          missingProducts++;
+        }
+        if (supplierId.isNotEmpty && !supplierIds.contains(supplierId)) {
+          missingSuppliers++;
+        }
+        if (batchIds.contains((row['id'] ?? '').toString())) {
+          alreadyPresent++;
+        }
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return {
+      'cloud_batches': remoteCount,
+      'mapped_products': mappedProducts,
+      'missing_products': missingProducts,
+      'missing_suppliers': missingSuppliers,
+      'already_present': alreadyPresent,
+      'eligible_preview': remoteCount - missingProducts,
+    };
+  }
+
   Future<void> _recordConflict(
     Transaction txn,
     String table,
