@@ -262,7 +262,7 @@ class AndroidCloudPullService {
 
   /// Read-only name/barcode identity audit for Cloud catalogue dependencies.
   /// It deliberately does not assign UUIDs or modify any local row.
-  Future<Map<String, int>> previewCatalogueIdentityMatches({int pageSize = 200}) async {
+  Future<Map<String, dynamic>> previewCatalogueIdentityMatches({int pageSize = 200}) async {
     final client = Supabase.instance.client;
     final user = client.auth.currentUser;
     if (user == null) {
