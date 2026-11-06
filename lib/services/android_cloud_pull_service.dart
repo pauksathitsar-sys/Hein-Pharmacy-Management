@@ -203,19 +203,23 @@ class AndroidCloudPullService {
 
     final products = await db.query('products', columns: ['cloud_uuid']);
     final suppliers = await db.query('suppliers', columns: ['cloud_uuid']);
-    final batches = await db.query('batches', columns: ['cloud_uuid']);
+    final batches = await db.query('batches',
+        columns: ['cloud_uuid', 'sync_status']);
     final productIds = products.map((r) => (r['cloud_uuid'] ?? '').toString())
         .where((v) => v.isNotEmpty).toSet();
     final supplierIds = suppliers.map((r) => (r['cloud_uuid'] ?? '').toString())
         .where((v) => v.isNotEmpty).toSet();
     final batchIds = batches.map((r) => (r['cloud_uuid'] ?? '').toString())
         .where((v) => v.isNotEmpty).toSet();
+    final localUnsyncedBatches = batches.where((r) =>
+        (r['sync_status'] ?? 'local').toString() != 'synced').length;
 
     var remoteCount = 0;
     var mappedProducts = 0;
     var missingProducts = 0;
     var missingSuppliers = 0;
     var alreadyPresent = 0;
+    var eligible = 0;
     var offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('batches')
@@ -228,17 +232,18 @@ class AndroidCloudPullService {
         remoteCount++;
         final productId = (row['product_id'] ?? '').toString();
         final supplierId = (row['supplier_id'] ?? '').toString();
-        if (productIds.contains(productId)) {
+        final productMapped = productIds.contains(productId);
+        final supplierMapped = supplierId.isEmpty || supplierIds.contains(supplierId);
+        if (productMapped) {
           mappedProducts++;
         } else {
           missingProducts++;
         }
-        if (supplierId.isNotEmpty && !supplierIds.contains(supplierId)) {
-          missingSuppliers++;
-        }
+        if (!supplierMapped) missingSuppliers++;
         if (batchIds.contains((row['id'] ?? '').toString())) {
           alreadyPresent++;
         }
+        if (productMapped && supplierMapped) eligible++;
       }
       if (rows.length < pageSize) break;
       offset += pageSize;
@@ -250,7 +255,8 @@ class AndroidCloudPullService {
       'missing_products': missingProducts,
       'missing_suppliers': missingSuppliers,
       'already_present': alreadyPresent,
-      'eligible_preview': remoteCount - missingProducts,
+      'eligible_preview': eligible,
+      'local_unsynced_batches': localUnsyncedBatches,
     };
   }
 
