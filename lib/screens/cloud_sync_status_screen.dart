@@ -17,7 +17,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool pulling = false;
   bool batchPreviewing = false;
   bool identityPreviewing = false;
-  Map<String, int> batchPreview = {};
+  Map<String, dynamic> batchPreview = {};
   Map<String, dynamic> identityPreview = {};
   String? error;
   Map<String, Object?> status = {};
@@ -329,9 +329,32 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('Product UUID ကိုက်ညီ', '${batchPreview['mapped_products'] ?? 0}', good: true),
               _line('Product မတွေ့', '${batchPreview['missing_products'] ?? 0}'),
               _line('Supplier မတွေ့', '${batchPreview['missing_suppliers'] ?? 0}'),
+              _line('Cloud Batch Product FK မှန်ကန်', '${batchPreview['cloud_product_fk_valid'] ?? 0}'),
+              _line('Cloud Batch Product FK မတွေ့', '${batchPreview['cloud_product_fk_orphan'] ?? 0}'),
+              _line('Local Supplier UUID ကိုက်ညီ', '${batchPreview['mapped_suppliers'] ?? 0}'),
+              _line('Cloud Batch Supplier FK မှန်ကန်', '${batchPreview['cloud_supplier_fk_valid'] ?? 0}'),
+              _line('Cloud Batch Supplier FK မတွေ့', '${batchPreview['cloud_supplier_fk_orphan'] ?? 0}'),
               _line('Local တွင် ရှိပြီးသား', '${batchPreview['already_present'] ?? 0}'),
               _line('Product ချိတ်ဆက်မှုအရ စစ်ဆေးနိုင်', '${batchPreview['eligible_preview'] ?? 0}'),
               _line('Local မ Sync ရသေးသော Batch', '${batchPreview['local_unsynced_batches'] ?? 0}'),
+              if ((batchPreview['missing_product_samples'] as List?)?.isNotEmpty == true) ...[
+                const Divider(),
+                const Text('Product FK မချိတ်ဆက်သော နမူနာ (အများဆုံး 10 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ...((batchPreview['missing_product_samples'] as List).cast<Map<String, dynamic>>().map((item) => ListTile(
+                  dense: true,
+                  title: Text('Batch ${item['batch_id']}'),
+                  subtitle: SelectableText('Product UUID: ${item['product_id']} • Cloud Product ရှိ/မရှိ: ${item['cloud_parent_exists']}'),
+                ))),
+              ],
+              if ((batchPreview['missing_supplier_samples'] as List?)?.isNotEmpty == true) ...[
+                const Divider(),
+                const Text('Supplier FK မချိတ်ဆက်သော နမူနာ (အများဆုံး 10 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ...((batchPreview['missing_supplier_samples'] as List).cast<Map<String, dynamic>>().map((item) => ListTile(
+                  dense: true,
+                  title: Text('Batch ${item['batch_id']} • ${item['supplier_name']}'),
+                  subtitle: SelectableText('Supplier UUID: ${item['supplier_id']} • Cloud Supplier ရှိ/မရှိ: ${item['cloud_parent_exists']}'),
+                ))),
+              ],
               const SizedBox(height: 8),
               if ((batchPreview['missing_products'] ?? 0) > 0 ||
                   (batchPreview['missing_suppliers'] ?? 0) > 0 ||
