@@ -244,6 +244,7 @@ class AndroidCloudPullService {
     var supplierFkValidCloud = 0;
     var supplierFkOrphanCloud = 0;
     var alreadyPresent = 0;
+    var eligible = 0;
     final missingProductSamples = <Map<String, String>>[];
     final missingSupplierSamples = <Map<String, String>>[];
     var offset = 0;
@@ -298,6 +299,9 @@ class AndroidCloudPullService {
           }
         }
         if (localBatchIds.contains(batchId)) alreadyPresent++;
+        final productReady = localProductIds.contains(productId);
+        final supplierReady = supplierId.isEmpty || localSupplierIds.contains(supplierId);
+        if (productReady && supplierReady) eligible++;
       }
       if (rows.length < pageSize) break;
       offset += pageSize;
@@ -314,7 +318,7 @@ class AndroidCloudPullService {
       'cloud_supplier_fk_valid': supplierFkValidCloud,
       'cloud_supplier_fk_orphan': supplierFkOrphanCloud,
       'already_present': alreadyPresent,
-      'eligible_preview': cloudBatches - productMissingLocal - supplierMissingLocal,
+      'eligible_preview': eligible,
       'local_unsynced_batches': localUnsynced,
       'missing_product_samples': missingProductSamples,
       'missing_supplier_samples': missingSupplierSamples,
