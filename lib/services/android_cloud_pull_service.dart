@@ -291,7 +291,7 @@ class AndroidCloudPullService {
     }
 
     String normalize(Object? value) => (value ?? '')
-        .toString().trim().toLowerCase().replaceAll(RegExp(r'\\s+'), ' ');
+        .toString().trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
     final localProducts = await db.query('products',
         columns: ['id', 'name', 'name_key', 'barcode', 'cloud_uuid']);
