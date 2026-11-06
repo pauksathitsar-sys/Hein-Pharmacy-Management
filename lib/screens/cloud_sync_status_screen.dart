@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/database_helper.dart';
+import '../services/android_outbox_sync_service.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -11,6 +12,7 @@ class CloudSyncStatusScreen extends StatefulWidget {
 
 class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
+  bool syncing = false;
   String? error;
   Map<String, Object?> status = {};
 
@@ -85,6 +87,31 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
+  Future<void> _syncNow() async {
+    if (syncing) return;
+    setState(() => syncing = true);
+    try {
+      final result = await AndroidOutboxSyncService.instance.syncPending();
+      if (!mounted) return;
+      final message = result['status'] == 'busy'
+          ? 'Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်'
+          : 'ပို့ပြီး: ${result['sent']} ခု၊ မအောင်မြင်: ${result['failed']} ခု၊ '
+            'ယာယီစောင့်ဆိုင်း: ${result['deferred']} ခု';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sync မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => syncing = false);
+    }
+  }
+
   Widget _line(String title, String value, {bool good = false}) => ListTile(
     dense: true, title: Text(title),
     trailing: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 190),
@@ -124,6 +151,27 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('Conflict', '${status['conflicts'] ?? 0}'),
         ])),
         const SizedBox(height: 12),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Android Outbox Sync', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text(
+              'ယခုအဆင့်တွင် Supplier နှင့် ဆေးအမျိုးအစားစာရင်းများကိုသာ ပို့ပါမည်။ '
+              'Sale၊ Purchase၊ Batch လက်ကျန်နှင့် Stock Movement များကို '
+              'Atomic RPC ချိတ်ဆက်မှု မပြီးမချင်း မပို့ဘဲ Queue ထဲတွင် ထားပါမည်။',
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: syncing || loading ? null : _syncNow,
+              icon: syncing
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.sync),
+              label: Text(syncing ? 'Sync လုပ်နေသည်...' : 'လုံခြုံသော Data များ Sync လုပ်ရန်'),
+            ),
+          ],
+        ))),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
