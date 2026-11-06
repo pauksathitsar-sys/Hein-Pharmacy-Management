@@ -260,6 +260,131 @@ class AndroidCloudPullService {
     };
   }
 
+  /// Read-only name/barcode identity audit for Cloud catalogue dependencies.
+  /// It deliberately does not assign UUIDs or modify any local row.
+  Future<Map<String, int>> previewCatalogueIdentityMatches({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) {
+      throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    }
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query(
+      'sync_state',
+      where: 'key IN (?, ?)',
+      whereArgs: ['pharmacy_id', 'device_uuid'],
+    );
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) {
+      throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+    }
+
+    String normalize(Object? value) => (value ?? '')
+        .toString().trim().toLowerCase().replaceAll(RegExp(r'\\s+'), ' ');
+
+    final localProducts = await db.query('products',
+        columns: ['id', 'name', 'name_key', 'barcode', 'cloud_uuid']);
+    final localSuppliers = await db.query('suppliers',
+        columns: ['id', 'name', 'cloud_uuid']);
+    final productsByBarcode = <String, List<Map<String, Object?>>>{};
+    final productsByName = <String, List<Map<String, Object?>>>{};
+    for (final row in localProducts) {
+      final barcode = normalize(row['barcode']);
+      final name = normalize(row['name_key']).isNotEmpty
+          ? normalize(row['name_key']) : normalize(row['name']);
+      if (barcode.isNotEmpty) {
+        (productsByBarcode[barcode] ??= []).add(row);
+      }
+      if (name.isNotEmpty) {
+        (productsByName[name] ??= []).add(row);
+      }
+    }
+    final suppliersByName = <String, List<Map<String, Object?>>>{};
+    for (final row in localSuppliers) {
+      final name = normalize(row['name']);
+      if (name.isNotEmpty) (suppliersByName[name] ??= []).add(row);
+    }
+
+    var cloudProducts = 0;
+    var productMatches = 0;
+    var productAmbiguous = 0;
+    var productMissing = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('products')
+          .select('id,name,name_key,barcode')
+          .eq('pharmacy_id', pharmacyId).order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        final row = Map<String, dynamic>.from(value as Map);
+        cloudProducts++;
+        final barcode = normalize(row['barcode']);
+        final name = normalize(row['name_key']).isNotEmpty
+            ? normalize(row['name_key']) : normalize(row['name']);
+        final byBarcode = barcode.isEmpty ? <Map<String, Object?>>[] :
+            (productsByBarcode[barcode] ?? []);
+        final candidates = byBarcode.isNotEmpty
+            ? byBarcode : (productsByName[name] ?? []);
+        if (candidates.length == 1) {
+          productMatches++;
+        } else if (candidates.length > 1) {
+          productAmbiguous++;
+        } else {
+          productMissing++;
+        }
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    var cloudSuppliers = 0;
+    var supplierMatches = 0;
+    var supplierAmbiguous = 0;
+    var supplierMissing = 0;
+    offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('suppliers')
+          .select('id,name').eq('pharmacy_id', pharmacyId)
+          .order('id').range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        final row = Map<String, dynamic>.from(value as Map);
+        cloudSuppliers++;
+        final candidates = suppliersByName[normalize(row['name'])] ?? [];
+        if (candidates.length == 1) {
+          supplierMatches++;
+        } else if (candidates.length > 1) {
+          supplierAmbiguous++;
+        } else {
+          supplierMissing++;
+        }
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return {
+      'cloud_products': cloudProducts,
+      'product_name_matches': productMatches,
+      'product_ambiguous': productAmbiguous,
+      'product_unmatched': productMissing,
+      'cloud_suppliers': cloudSuppliers,
+      'supplier_name_matches': supplierMatches,
+      'supplier_ambiguous': supplierAmbiguous,
+      'supplier_unmatched': supplierMissing,
+    };
+  }
+
   Future<void> _recordConflict(
     Transaction txn,
     String table,
