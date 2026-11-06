@@ -17,6 +17,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool pulling = false;
   String? error;
   Map<String, Object?> status = {};
+  List<Map<String, Object?>> conflictRows = [];
 
   @override
   void initState() { super.initState(); _load(); }
@@ -82,7 +83,13 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         'conflicts': await count('sync_conflicts'),
       };
       final preflight = await DatabaseHelper.instance.cloudSyncPreflight();
-      if (mounted) setState(() { status.addAll(counts); status.addAll(preflight); });
+      final conflicts = await db.query('sync_conflicts',
+          orderBy: 'created_at DESC, id DESC', limit: 50);
+      if (mounted) setState(() {
+        status.addAll(counts);
+        status.addAll(preflight);
+        conflictRows = conflicts;
+      });
     } catch (e) {
       if (mounted) setState(() { error = e.toString(); loading = false; });
     }
@@ -243,7 +250,29 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         ))),
         if (error != null) Padding(padding: const EdgeInsets.all(8), child: Text(error!, style: const TextStyle(color: Colors.red))),
         const SizedBox(height: 12),
-        const Text('Cloud မတင်မီ Data စစ်ဆေးမှု', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('Sync Conflict မှတ်တမ်းများ', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('နောက်ဆုံး Conflict ${conflictRows.length} ခုကို ပြသထားသည်။ Conflict ကို အလိုအလျောက် မဖြေရှင်းပါ။'),
+            if (conflictRows.isEmpty)
+              const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Conflict မှတ်တမ်း မရှိသေးပါ။'))
+            else
+              ...conflictRows.map((row) => ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''}',
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${row['reason'] ?? ''}'),
+                children: [
+                  Align(alignment: Alignment.centerLeft, child: SelectableText(
+                    'ရက်စွဲ: ${row['created_at'] ?? ''}\n\nLocal Data:\n${row['local_payload'] ?? ''}\n\nCloud Data:\n${row['server_payload'] ?? ''}',
+                  )),
+                ],
+              )),
+          ],
+        ))),
+        const SizedBox(height: 12),
+        const Text('Cloud မတင်မီ Data စစ်ဆေးမှု'', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
           _line('UUID မရှိသော ဆေး', '${status['missing_uuid_products'] ?? 'စစ်ဆေးနေဆဲ'}'),
           _line('UUID မရှိသော Batch', '${status['missing_uuid_batches'] ?? 'စစ်ဆေးနေဆဲ'}'),
