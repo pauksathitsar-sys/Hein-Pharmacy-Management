@@ -320,6 +320,7 @@ class AndroidCloudPullService {
     var productMatches = 0;
     var productAmbiguous = 0;
     var productMissing = 0;
+    final productCandidates = <Map<String, dynamic>>[];
     var offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('products')
@@ -338,6 +339,15 @@ class AndroidCloudPullService {
             ? byBarcode : (productsByName[name] ?? []);
         if (candidates.length == 1) {
           productMatches++;
+          if (productCandidates.length < 100) {
+            productCandidates.add({
+              'cloud_id': row['id']?.toString() ?? '',
+              'cloud_name': row['name']?.toString() ?? '',
+              'local_id': candidates.first['id']?.toString() ?? '',
+              'local_name': candidates.first['name']?.toString() ?? '',
+              'match_method': byBarcode.isNotEmpty ? 'Barcode' : 'Name',
+            });
+          }
         } else if (candidates.length > 1) {
           productAmbiguous++;
         } else {
@@ -352,6 +362,7 @@ class AndroidCloudPullService {
     var supplierMatches = 0;
     var supplierAmbiguous = 0;
     var supplierMissing = 0;
+    final supplierCandidates = <Map<String, dynamic>>[];
     offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('suppliers')
@@ -363,6 +374,15 @@ class AndroidCloudPullService {
         final candidates = suppliersByName[normalize(row['name'])] ?? [];
         if (candidates.length == 1) {
           supplierMatches++;
+          if (supplierCandidates.length < 100) {
+            supplierCandidates.add({
+              'cloud_id': row['id']?.toString() ?? '',
+              'cloud_name': row['name']?.toString() ?? '',
+              'local_id': candidates.first['id']?.toString() ?? '',
+              'local_name': candidates.first['name']?.toString() ?? '',
+              'match_method': 'Name',
+            });
+          }
         } else if (candidates.length > 1) {
           supplierAmbiguous++;
         } else {
@@ -382,6 +402,8 @@ class AndroidCloudPullService {
       'supplier_name_matches': supplierMatches,
       'supplier_ambiguous': supplierAmbiguous,
       'supplier_unmatched': supplierMissing,
+      'product_candidates': productCandidates,
+      'supplier_candidates': supplierCandidates,
     };
   }
 
