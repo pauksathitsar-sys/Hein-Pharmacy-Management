@@ -178,6 +178,17 @@ class AndroidCloudPullService {
     Map<String, dynamic> remote,
     String reason,
   ) async {
+    // Keep one open conflict per entity/reason. Repeated catalogue pulls should
+    // not create an unbounded list of identical unresolved conflicts.
+    final existing = await txn.query(
+      'sync_conflicts',
+      columns: ['id'],
+      where: 'entity_type = ? AND entity_uuid = ? AND reason = ? AND resolved_at IS NULL',
+      whereArgs: [table, cloudId, reason],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) return;
+
     await txn.insert('sync_conflicts', {
       'operation_uuid': const Uuid().v4(),
       'entity_type': table,
