@@ -248,6 +248,34 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('Local တွင် ရှိပြီးသား', '${batchPreview['already_present'] ?? 0}'),
               _line('Product ချိတ်ဆက်မှုအရ စစ်ဆေးနိုင်', '${batchPreview['eligible_preview'] ?? 0}'),
               _line('Local မ Sync ရသေးသော Batch', '${batchPreview['local_unsynced_batches'] ?? 0}'),
+              const SizedBox(height: 8),
+              if ((batchPreview['missing_products'] ?? 0) > 0 ||
+                  (batchPreview['missing_suppliers'] ?? 0) > 0 ||
+                  (batchPreview['local_unsynced_batches'] ?? 0) > 0)
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade300),
+                  ),
+                  child: const Text(
+                    'Batch Import ကို ယခုမလုပ်သင့်သေးပါ။ Product/Supplier UUID များကို Cloud Catalogue Pull ဖြင့် အရင်ချိတ်ဆက်စစ်ဆေးပြီး Local မှ Sync မလုပ်ရသေးသော Batch များကိုလည်း မပျောက်စေရန် စစ်ဆေးရပါမည်။ ဤအဆင့်တွင် Stock ကို မပြောင်းလဲပါ။',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Text(
+                    'အခြေခံ UUID ချိတ်ဆက်မှုများ ကိုက်ညီနေပါသည်။ Batch Import မလုပ်မီ နောက်ဆုံး Data/Stock စစ်ဆေးမှု လိုအပ်နေသေးသည်။',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
             ],
           ],
         ))),
