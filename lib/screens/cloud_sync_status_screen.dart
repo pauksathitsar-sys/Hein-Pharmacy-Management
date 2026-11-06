@@ -12,7 +12,6 @@ class CloudSyncStatusScreen extends StatefulWidget {
 
 class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
-  bool uploadingCatalogue = false;
   String? error;
   Map<String, Object?> status = {};
 
@@ -159,44 +158,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       );
     }
     return true;
-  }
-
-  Future<void> _startCatalogueUpload() async {
-    final datesCorrected = await _correctInvalidExpiryDates();
-    if (!datesCorrected || !mounted) return;
-    final preview = await CatalogueSyncService.instance.preview();
-    if (!mounted) return;
-    final approved = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Catalogue Data ကို Cloud သို့ တင်မည်'),
-        content: Text(
-          'အောက်ပါ Data များကို ချိတ်ဆက်ထားသော Cloud ဆေးဆိုင်သို့ Upload လုပ်ပါမည်။\\n\\n'
-          'Supplier: ${preview['suppliers']}\\n'
-          'ဆေးအမျိုးအစား: ${preview['products']}\\n'
-          'Stock Batch: ${preview['batches']}\\n\\n'
-          'အရောင်း၊ အဝယ်၊ အသုံးစရိတ်နှင့် Stock Movement မှတ်တမ်းများကို ယခုအဆင့်တွင် မတင်ပါ။ '
-          'ဆက်လုပ်ရန် အတည်ပြုပါ။'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('မလုပ်သေးပါ')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Upload အတည်ပြုမည်')),
-        ],
-      ),
-    );
-    if (approved != true || !mounted) return;
-    setState(() { uploadingCatalogue = true; error = null; });
-    try {
-      final result = await CatalogueSyncService.instance.uploadCatalogue();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Catalogue Sync: ${result['status'] ?? 'ပြီးပါပြီ'}')),
-      );
-      await _load();
-    } catch (e) {
-      if (mounted) setState(() { error = 'Catalogue Upload မအောင်မြင်ပါ: $e'; });
-    } finally {
-      if (mounted) setState(() { uploadingCatalogue = false; });
-    }
   }
 
   Widget _line(String title, String value, {bool good = false}) => ListTile(
