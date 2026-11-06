@@ -1,0 +1,187 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
+
+import '../database/database_helper.dart';
+
+/// Read-only Cloud -> Android catalogue pull.
+///
+/// This deliberately pulls only suppliers and products. Stock batches and
+/// transaction ledgers are excluded until their conflict-safe merge rules are
+/// implemented; in particular, this service never overwrites local quantities.
+class AndroidCloudPullService {
+  AndroidCloudPullService._();
+  static final instance = AndroidCloudPullService._();
+  bool _running = false;
+
+  Future<Map<String, dynamic>> pullCatalogue({int pageSize = 200}) async {
+    if (_running) {
+      return {'status': 'busy', 'received': 0, 'updated': 0, 'conflicts': 0};
+    }
+    _running = true;
+    var received = 0;
+    var updated = 0;
+    var conflicts = 0;
+    try {
+      final client = Supabase.instance.client;
+      final user = client.auth.currentUser;
+      if (user == null) {
+        throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+      }
+
+      final db = await DatabaseHelper.instance.database;
+      final stateRows = await db.query(
+        'sync_state',
+        where: 'key IN (?, ?)',
+        whereArgs: ['pharmacy_id', 'device_uuid'],
+      );
+      final state = <String, String>{};
+      for (final row in stateRows) {
+        state[row['key'].toString()] = (row['value'] ?? '').toString();
+      }
+      final pharmacyId = state['pharmacy_id'] ?? '';
+      final deviceId = state['device_uuid'] ?? '';
+      if (pharmacyId.isEmpty || deviceId.isEmpty) {
+        throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+      }
+
+      final device = await client.from('devices').select('id')
+          .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+          .eq('user_id', user.id).maybeSingle();
+      if (device == null) {
+        throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+      }
+
+      for (final table in ['suppliers', 'products']) {
+        var offset = 0;
+        while (true) {
+          final List<dynamic> rows = await client
+              .from(table)
+              .select(table == 'suppliers'
+                  ? 'id,name,phone,address,note,created_at,updated_at'
+                  : 'id,name,name_key,barcode,min_stock,created_at,updated_at,deleted_at,version')
+              .eq('pharmacy_id', pharmacyId)
+              .order('updated_at')
+              .order('id')
+              .range(offset, offset + pageSize - 1);
+
+          for (final remoteValue in rows) {
+            received++;
+            final remote = Map<String, dynamic>.from(remoteValue as Map);
+            final cloudId = (remote['id'] ?? '').toString();
+            final name = (remote['name'] ?? '').toString().trim();
+            if (cloudId.isEmpty || name.isEmpty) {
+              conflicts++;
+              continue;
+            }
+
+            await db.transaction((txn) async {
+              final localRows = await txn.query(
+                table,
+                where: 'cloud_uuid = ?',
+                whereArgs: [cloudId],
+                limit: 1,
+              );
+              final local = localRows.isEmpty ? null : localRows.first;
+              final uniqueWhere = table == 'products' ? 'name_key = ?' : 'name = ?';
+              final uniqueValue = table == 'products'
+                  ? (remote['name_key'] ?? '').toString()
+                  : name;
+              final duplicateRows = await txn.query(
+                table,
+                where: uniqueWhere,
+                whereArgs: [uniqueValue],
+                limit: 1,
+              );
+              final duplicate = duplicateRows.isEmpty ? null : duplicateRows.first;
+
+              if (local != null &&
+                  (local['sync_status'] ?? '').toString() == 'pending') {
+                await _recordConflict(txn, table, cloudId, local, remote,
+                    'Local ပြင်ဆင်ချက် မတင်ရသေးသောကြောင့် Cloud data ကို မအစားထိုးပါ');
+                conflicts++;
+                return;
+              }
+              if (local == null && duplicate != null) {
+                await _recordConflict(txn, table, cloudId, duplicate, remote,
+                    'တူညီသောအမည်/Name Key ဖြင့် Local မှတ်တမ်း ရှိနေသည်');
+                conflicts++;
+                return;
+              }
+              if (local != null && duplicate != null &&
+                  duplicate['id'] != local['id']) {
+                await _recordConflict(txn, table, cloudId, local, remote,
+                    'Cloud UUID နှင့် Local အမည်ချင်း တိုက်ဆိုင်မှုရှိသည်');
+                conflicts++;
+                return;
+              }
+
+              final values = <String, Object?>{
+                'name': name,
+                'cloud_uuid': cloudId,
+                'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
+                'sync_status': 'synced',
+                'sync_updated_at': remote['updated_at']?.toString(),
+              };
+              if (table == 'suppliers') {
+                values.addAll({
+                  'phone': remote['phone'],
+                  'address': remote['address'],
+                  'note': remote['note'],
+                  'created_at': remote['created_at']?.toString(),
+                });
+              } else {
+                values.addAll({
+                  'name_key': remote['name_key'],
+                  'barcode': remote['barcode'],
+                  'min_stock': remote['min_stock'] ?? 0,
+                  'deleted_at': remote['deleted_at']?.toString(),
+                });
+              }
+
+              if (local == null) {
+                await txn.insert(table, values,
+                    conflictAlgorithm: ConflictAlgorithm.abort);
+              } else {
+                await txn.update(table, values,
+                    where: 'id = ?', whereArgs: [local['id']]);
+              }
+              updated++;
+            });
+          }
+
+          if (rows.length < pageSize) break;
+          offset += pageSize;
+        }
+      }
+
+      return {
+        'status': 'completed',
+        'received': received,
+        'updated': updated,
+        'conflicts': conflicts,
+      };
+    } finally {
+      _running = false;
+    }
+  }
+
+  Future<void> _recordConflict(
+    Transaction txn,
+    String table,
+    String cloudId,
+    Map<String, Object?> local,
+    Map<String, dynamic> remote,
+    String reason,
+  ) async {
+    await txn.insert('sync_conflicts', {
+      'operation_uuid': const Uuid().v4(),
+      'entity_type': table,
+      'entity_uuid': cloudId,
+      'local_payload': local.toString(),
+      'server_payload': remote.toString(),
+      'reason': reason,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+}
