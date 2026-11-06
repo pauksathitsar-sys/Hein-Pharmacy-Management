@@ -18,7 +18,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   Map<String, int> batchPreview = {};
-  Map<String, int> identityPreview = {};
+  Map<String, dynamic> identityPreview = {};
   String? error;
   Map<String, Object?> status = {};
   List<Map<String, Object?>> conflictRows = [];
@@ -271,6 +271,31 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('Supplier အမည် တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['supplier_name_matches'] ?? 0}'),
               _line('Supplier အမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['supplier_ambiguous'] ?? 0}'),
               _line('Local Supplier မတွေ့', '${identityPreview['supplier_unmatched'] ?? 0}'),
+              if ((identityPreview['product_candidates'] as List?)?.isNotEmpty == true) ...[
+                const Divider(),
+                const Text('ဆေးအမည်/Barcode ကိုက်ညီသော နမူနာ (အများဆုံး 100 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ...((identityPreview['product_candidates'] as List).cast<Map<String, dynamic>>().map((item) => ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('${item['cloud_name']}'),
+                  subtitle: Text('${item['match_method']} ကိုက်ညီ • Local #${item['local_id']}'),
+                  children: [
+                    ListTile(dense: true, title: const Text('Cloud UUID'), subtitle: SelectableText('${item['cloud_id']}')),
+                    ListTile(dense: true, title: const Text('Local ID / အမည်'), subtitle: Text('#${item['local_id']} • ${item['local_name']}')),
+                  ],
+                ))),
+              ],
+              if ((identityPreview['supplier_candidates'] as List?)?.isNotEmpty == true) ...[
+                const Divider(),
+                const Text('Supplier အမည်ကိုက်ညီသော နမူနာ (အများဆုံး 100 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ...((identityPreview['supplier_candidates'] as List).cast<Map<String, dynamic>>().map((item) => ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('${item['cloud_name']}'),
+                  subtitle: Text('Local #${item['local_id']} • ${item['local_name']}'),
+                  children: [
+                    ListTile(dense: true, title: const Text('Cloud UUID'), subtitle: SelectableText('${item['cloud_id']}')),
+                  ],
+                ))),
+              ],
             ],
           ],
         ))),
