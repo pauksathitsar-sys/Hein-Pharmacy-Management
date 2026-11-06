@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/database_helper.dart';
-import '../services/catalogue_sync_service.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -85,80 +84,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
-
-  Future<bool> _correctInvalidExpiryDates() async {
-    final invalid = await CatalogueSyncService.instance.invalidExpiryBatches();
-    if (!mounted || invalid.isEmpty) return true;
-    final selected = <int, DateTime>{};
-    final corrections = await showDialog<Map<int, DateTime>>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('သက်တမ်းကုန်ရက် မှားနေသောစာရင်း'),
-          content: SizedBox(
-            width: double.maxFinite,
-            height: 360,
-            child: Column(
-              children: [
-                Text('ရက်စွဲမမှန်သော Batch ${invalid.length} ခု တွေ့ပါသည်။ မှန်ကန်သောရက်စွဲကို ရွေးပြီး ပြင်ပါ။'),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: invalid.length,
-                    itemBuilder: (context, index) {
-                      final row = invalid[index];
-                      final id = (row['id'] as num).toInt();
-                      final chosen = selected[id];
-                      final chosenText = chosen == null ? 'မရွေးရသေးပါ' :
-                        '${chosen.year}-${chosen.month.toString().padLeft(2, '0')}-${chosen.day.toString().padLeft(2, '0')}';
-                      return Card(
-                        child: ListTile(
-                          title: Text('${row['product_name'] ?? 'ဆေးအမည်မရှိ'}'),
-                          subtitle: Text('Batch #$id · မူရင်း: ${row['expiry_date']}\nပြင်ရန်: $chosenText'),
-                          isThreeLine: true,
-                          trailing: IconButton(
-                            icon: const Icon(Icons.calendar_month),
-                            onPressed: () async {
-                              final picked = await showDatePicker(
-                                context: context,
-                                initialDate: chosen ?? DateTime.now(),
-                                firstDate: DateTime(2000),
-                                lastDate: DateTime(2100),
-                                helpText: 'မှန်ကန်သော သက်တမ်းကုန်ရက် ရွေးပါ',
-                              );
-                              if (picked != null) setDialogState(() => selected[id] = picked);
-                            },
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('နောက်မှပြင်မည်')),
-            FilledButton(
-              onPressed: selected.length == invalid.length
-                  ? () => Navigator.pop(dialogContext, Map<int, DateTime>.from(selected))
-                  : null,
-              child: const Text('ပြင်ဆင်ပြီး ဆက်လုပ်မည်'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (corrections == null) return false;
-    await CatalogueSyncService.instance.updateBatchExpiryDates(corrections);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${corrections.length} ခု၏ ရက်စွဲကို ပြင်ပြီးပါပြီ')),
-      );
-    }
-    return true;
-  }
 
   Widget _line(String title, String value, {bool good = false}) => ListTile(
     dense: true, title: Text(title),
