@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
@@ -70,7 +72,9 @@ class AndroidCloudPullService {
             final remote = Map<String, dynamic>.from(remoteValue as Map);
             final cloudId = (remote['id'] ?? '').toString();
             final name = (remote['name'] ?? '').toString().trim();
-            if (cloudId.isEmpty || name.isEmpty) {
+            final nameKey = (remote['name_key'] ?? '').toString().trim();
+            if (cloudId.isEmpty || name.isEmpty ||
+                (table == 'products' && nameKey.isEmpty)) {
               conflicts++;
               continue;
             }
@@ -95,10 +99,10 @@ class AndroidCloudPullService {
               );
               final duplicate = duplicateRows.isEmpty ? null : duplicateRows.first;
 
-              if (local != null &&
-                  (local['sync_status'] ?? '').toString() == 'pending') {
+              final localSyncStatus = (local?['sync_status'] ?? 'local').toString();
+              if (local != null && localSyncStatus != 'synced') {
                 await _recordConflict(txn, table, cloudId, local, remote,
-                    'Local ပြင်ဆင်ချက် မတင်ရသေးသောကြောင့် Cloud data ကို မအစားထိုးပါ');
+                    'Local data သည် $localSyncStatus အခြေအနေဖြစ်သောကြောင့် Cloud data ကို မအစားထိုးပါ');
                 conflicts++;
                 return;
               }
@@ -132,7 +136,7 @@ class AndroidCloudPullService {
                 });
               } else {
                 values.addAll({
-                  'name_key': remote['name_key'],
+                  'name_key': nameKey,
                   'barcode': remote['barcode'],
                   'min_stock': remote['min_stock'] ?? 0,
                   'deleted_at': remote['deleted_at']?.toString(),
@@ -178,8 +182,8 @@ class AndroidCloudPullService {
       'operation_uuid': const Uuid().v4(),
       'entity_type': table,
       'entity_uuid': cloudId,
-      'local_payload': local.toString(),
-      'server_payload': remote.toString(),
+      'local_payload': jsonEncode(local),
+      'server_payload': jsonEncode(remote),
       'reason': reason,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
