@@ -272,7 +272,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           ],
         ))),
         const SizedBox(height: 12),
-        const Text('Cloud မတင်မီ Data စစ်ဆေးမှု'', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('Cloud မတင်မီ Data စစ်ဆေးမှု', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
           _line('UUID မရှိသော ဆေး', '${status['missing_uuid_products'] ?? 'စစ်ဆေးနေဆဲ'}'),
           _line('UUID မရှိသော Batch', '${status['missing_uuid_batches'] ?? 'စစ်ဆေးနေဆဲ'}'),
