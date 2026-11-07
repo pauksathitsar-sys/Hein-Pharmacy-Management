@@ -203,10 +203,11 @@ class AndroidCloudPullService {
     final localProducts = await db.query('products', columns: ['cloud_uuid']);
     final localSuppliers = await db.query('suppliers', columns: ['cloud_uuid']);
     final localBatches = await db.query('batches',
-        columns: ['cloud_uuid', 'sync_status']);
+        columns: ['cloud_uuid', 'sync_status', 'source_key', 'qty']);
     final localProductIds = localProducts.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localSupplierIds = localSuppliers.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localBatchIds = localBatches.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
+    final localBatchSourceKeys = localBatches.map((r) => (r['source_key'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localUnsynced = localBatches.where((r) => (r['sync_status'] ?? 'local').toString() != 'synced').length;
 
     final cloudProductIds = <String>{};
@@ -244,13 +245,16 @@ class AndroidCloudPullService {
     var supplierFkValidCloud = 0;
     var supplierFkOrphanCloud = 0;
     var alreadyPresent = 0;
+    var sourceKeyCollisions = 0;
+    var cloudDeletedBatches = 0;
+    var cloudZeroQtyBatches = 0;
     var eligible = 0;
     final missingProductSamples = <Map<String, String>>[];
     final missingSupplierSamples = <Map<String, String>>[];
     var offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('batches')
-          .select('id,product_id,supplier_id,supplier_name_snapshot')
+          .select('id,product_id,supplier_id,supplier_name_snapshot,source_key,qty,buying_cost,selling_price,expiry_date,deleted_at,updated_at')
           .eq('pharmacy_id', pharmacyId).order('id')
           .range(offset, offset + pageSize - 1);
       for (final value in rows) {
@@ -259,6 +263,12 @@ class AndroidCloudPullService {
         final batchId = (row['id'] ?? '').toString();
         final productId = (row['product_id'] ?? '').toString();
         final supplierId = (row['supplier_id'] ?? '').toString();
+        final sourceKey = (row['source_key'] ?? '').toString();
+        if (sourceKey.isNotEmpty && localBatchSourceKeys.contains(sourceKey) && !localBatchIds.contains(batchId)) {
+          sourceKeyCollisions++;
+        }
+        if (row['deleted_at'] != null) cloudDeletedBatches++;
+        if (((row['qty'] as num?)?.toDouble() ?? 0) == 0) cloudZeroQtyBatches++;
         if (cloudProductIds.contains(productId)) {
           productFkValidCloud++;
         } else {
@@ -318,6 +328,9 @@ class AndroidCloudPullService {
       'cloud_supplier_fk_valid': supplierFkValidCloud,
       'cloud_supplier_fk_orphan': supplierFkOrphanCloud,
       'already_present': alreadyPresent,
+      'source_key_collisions': sourceKeyCollisions,
+      'cloud_deleted_batches': cloudDeletedBatches,
+      'cloud_zero_qty_batches': cloudZeroQtyBatches,
       'eligible_preview': eligible,
       'local_unsynced_batches': localUnsynced,
       'missing_product_samples': missingProductSamples,
