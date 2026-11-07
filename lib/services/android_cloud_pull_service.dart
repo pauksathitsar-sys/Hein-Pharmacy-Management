@@ -246,6 +246,98 @@ class AndroidCloudPullService {
       'inserted': inserted, 'updated': updated, 'conflicts': conflicts};
   }
 
+  /// Pulls immutable stock movement history only. It never adjusts batch.qty.
+  Future<Map<String, dynamic>> pullStockMovements({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    final products = await db.query('products', columns: ['id', 'cloud_uuid']);
+    final batches = await db.query('batches', columns: ['id', 'cloud_uuid']);
+    final productIds = <String, int>{};
+    final batchIds = <String, int>{};
+    for (final row in products) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isNotEmpty) productIds[uuid] = (row['id'] as num).toInt();
+    }
+    for (final row in batches) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isNotEmpty) batchIds[uuid] = (row['id'] as num).toInt();
+    }
+
+    var received = 0, inserted = 0, updated = 0, conflicts = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('stock_movements')
+          .select('id,product_id,batch_id,kind,qty,created_at')
+          .eq('pharmacy_id', pharmacyId).order('created_at').order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String, dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final productId = productIds[(remote['product_id'] ?? '').toString()];
+        final batchUuid = (remote['batch_id'] ?? '').toString();
+        final batchId = batchUuid.isEmpty ? null : batchIds[batchUuid];
+        final kind = (remote['kind'] ?? '').toString().trim();
+        final qty = (remote['qty'] as num?)?.toDouble();
+        if (cloudId.isEmpty || productId == null ||
+            (batchUuid.isNotEmpty && batchId == null) ||
+            kind.isEmpty || qty == null || qty <= 0) {
+          conflicts++;
+          continue;
+        }
+        await db.transaction((txn) async {
+          final found = await txn.query('stock_movements',
+              where: 'cloud_uuid = ?', whereArgs: [cloudId], limit: 1);
+          final local = found.isEmpty ? null : found.first;
+          if (local != null && (local['sync_status'] ?? 'local') != 'synced') {
+            await _recordConflict(txn, 'stock_movements', cloudId, local, remote,
+                'Local Stock Movement သည် Sync မပြီးသေးသောကြောင့် Cloud မှတ်တမ်းကို မအစားထိုးပါ');
+            conflicts++;
+            return;
+          }
+          final values = <String, Object?>{
+            'cloud_uuid': cloudId, 'product_id': productId, 'batch_id': batchId,
+            'kind': kind, 'qty': qty,
+            'created_at': remote['created_at']?.toString(),
+            'sync_status': 'synced',
+            'sync_updated_at': remote['created_at']?.toString(),
+          };
+          if (local == null) {
+            await txn.insert('stock_movements', values,
+                conflictAlgorithm: ConflictAlgorithm.abort);
+            inserted++;
+          } else {
+            await txn.update('stock_movements', values,
+                where: 'id = ?', whereArgs: [local['id']]);
+            updated++;
+          }
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return {'status': 'completed', 'received': received,
+      'inserted': inserted, 'updated': updated, 'conflicts': conflicts};
+  }
+
   /// Read-only batch dependency audit. Compares Cloud FK values against
   /// Cloud parent IDs and local cloud_uuid values; never changes local data.
   Future<Map<String, dynamic>> previewBatchPull({int pageSize = 200}) async {
