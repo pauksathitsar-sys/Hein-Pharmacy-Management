@@ -22,6 +22,7 @@ declare
   v_new numeric(14,3);
   v_result jsonb;
   v_sum numeric(14,3);
+  v_movement_difference numeric(14,3) := 0;
 begin
   if auth.uid() is null or p_operation_id is null or p_pharmacy_id is null then
     raise exception 'not_authorized' using errcode = '42501';
@@ -61,7 +62,9 @@ begin
      or nullif(trim(p_adjustment->>'reason'),'') is null
      or nullif(p_adjustment->>'system_qty','') is null
      or nullif(p_adjustment->>'counted_qty','') is null
-     or (p_adjustment->>'counted_qty')::numeric < 0 then
+     or (p_adjustment->>'counted_qty')::numeric < 0
+     or abs(((p_adjustment->>'counted_qty')::numeric - (p_adjustment->>'system_qty')::numeric)
+            - (p_adjustment->>'difference')::numeric) > 0.001 then
     raise exception 'invalid_adjustment_fields' using errcode = '22023';
   end if;
   perform 1 from public.products
@@ -105,10 +108,19 @@ begin
   loop
     if nullif(v_movement->>'id','') is null
        or nullif(v_movement->>'batch_id','') is null
-       or nullif(v_movement->>'kind','') is null
+       or v_movement->>'kind' not in ('stock_adjustment_in','stock_adjustment_out')
        or (v_movement->>'qty')::numeric <= 0 then
       raise exception 'invalid_adjustment_movement' using errcode = '22023';
     end if;
+    if not exists (select 1 from public.batches b
+      where b.id = (v_movement->>'batch_id')::uuid
+        and b.pharmacy_id = p_pharmacy_id and b.product_id = v_product_id) then
+      raise exception 'invalid_adjustment_movement_batch' using errcode = '23503';
+    end if;
+    v_movement_difference := v_movement_difference +
+      case when v_movement->>'kind' = 'stock_adjustment_in'
+        then (v_movement->>'qty')::numeric
+        else -((v_movement->>'qty')::numeric) end;
     insert into public.stock_movements(
       id,pharmacy_id,product_id,batch_id,kind,qty,created_at,device_id,operation_id
     ) values (
@@ -118,6 +130,10 @@ begin
       (v_movement->>'created_at')::timestamptz,p_device_id,p_operation_id
     );
   end loop;
+
+  if abs(v_movement_difference - (p_adjustment->>'difference')::numeric) > 0.001 then
+    raise exception 'adjustment_movement_total_mismatch' using errcode = '22023';
+  end if;
 
   insert into public.stock_adjustments(
     id,pharmacy_id,product_id,system_qty,counted_qty,difference,reason,
