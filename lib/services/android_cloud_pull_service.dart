@@ -200,14 +200,36 @@ class AndroidCloudPullService {
       throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
     }
 
-    final localProducts = await db.query('products', columns: ['cloud_uuid']);
-    final localSuppliers = await db.query('suppliers', columns: ['cloud_uuid']);
+    final localProducts = await db.query('products',
+        columns: ['id', 'cloud_uuid']);
+    final localSuppliers = await db.query('suppliers',
+        columns: ['id', 'cloud_uuid', 'name']);
     final localBatches = await db.query('batches',
-        columns: ['cloud_uuid', 'sync_status', 'source_key', 'qty']);
+        columns: ['id', 'cloud_uuid', 'sync_status', 'source_key', 'qty',
+          'product_id', 'supplier', 'buying_cost', 'selling_price', 'expiry_date']);
     final localProductIds = localProducts.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localSupplierIds = localSuppliers.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
+    final localProductIdByCloudUuid = <String, int>{};
+    for (final row in localProducts) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      final id = row['id'] as int?;
+      if (uuid.isNotEmpty && id != null) localProductIdByCloudUuid[uuid] = id;
+    }
+    final localSupplierNameByCloudUuid = <String, String>{};
+    for (final row in localSuppliers) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isNotEmpty) localSupplierNameByCloudUuid[uuid] = (row['name'] ?? '').toString();
+    }
     final localBatchIds = localBatches.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localBatchSourceKeys = localBatches.map((r) => (r['source_key'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
+    final localBatchesByUuid = <String, Map<String, Object?>>{};
+    final localBatchesBySourceKey = <String, List<Map<String, Object?>>>{};
+    for (final row in localBatches) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      final key = (row['source_key'] ?? '').toString();
+      if (uuid.isNotEmpty) localBatchesByUuid[uuid] = row;
+      if (key.isNotEmpty) (localBatchesBySourceKey[key] ??= []).add(row);
+    }
     final localUnlinkedBatches = localBatches.where((r) => (r['cloud_uuid'] ?? '').toString().isEmpty).length;
     final localExplicitUnsynced = localBatches.where((r) {
       final status = (r['sync_status'] ?? '').toString().trim();
@@ -258,6 +280,15 @@ class AndroidCloudPullService {
     var sourceKeyCollisions = 0;
     var sourceKeyMatched = 0;
     var cloudBatchUuidMatched = 0;
+    var batchQtyMismatch = 0;
+    var batchBuyingCostMismatch = 0;
+    var batchSellingPriceMismatch = 0;
+    var batchExpiryMismatch = 0;
+    var batchProductMismatch = 0;
+    var batchSupplierMismatch = 0;
+    var batchComparableBySourceKey = 0;
+    var batchAmbiguousSourceKey = 0;
+    final batchMismatchSamples = <Map<String, String>>[];
     var cloudDeletedBatches = 0;
     var cloudZeroQtyBatches = 0;
     var eligible = 0;
@@ -351,6 +382,65 @@ class AndroidCloudPullService {
           }
         }
         if (localBatchIds.contains(batchId)) alreadyPresent++;
+        Map<String, Object?>? localMatch = localBatchesByUuid[batchId];
+        if (localMatch == null && sourceKey.isNotEmpty) {
+          final sourceMatches = localBatchesBySourceKey[sourceKey] ?? [];
+          if (sourceMatches.length == 1) {
+            localMatch = sourceMatches.first;
+            batchComparableBySourceKey++;
+          } else if (sourceMatches.length > 1) {
+            batchAmbiguousSourceKey++;
+          }
+        }
+        if (localMatch != null) {
+          final localQty = (localMatch['qty'] as num?)?.toDouble() ?? 0;
+          final localCost = (localMatch['buying_cost'] as num?)?.toDouble();
+          final localPrice = (localMatch['selling_price'] as num?)?.toDouble();
+          final localExpiry = (localMatch['expiry_date'] ?? '').toString().trim();
+          final cloudExpiry = (row['expiry_date'] ?? '').toString().trim();
+          final localProductId = (localMatch['product_id'] as num?)?.toInt();
+          final expectedLocalProductId = localProductIdByCloudUuid[productId];
+          final localSupplierName = (localMatch['supplier'] ?? '').toString().trim().toLowerCase();
+          final cloudSupplierName = supplierId.isEmpty
+              ? (row['supplier_name_snapshot'] ?? '').toString().trim().toLowerCase()
+              : (localSupplierNameByCloudUuid[supplierId] ?? '').trim().toLowerCase();
+          final mismatch = <String>[];
+          if ((localQty - qty).abs() > 0.000001) {
+            batchQtyMismatch++;
+            mismatch.add('qty');
+          }
+          if (buyingCost != null && localCost != null &&
+              (localCost - buyingCost).abs() > 0.000001) {
+            batchBuyingCostMismatch++;
+            mismatch.add('buying_cost');
+          }
+          if (sellingPrice != null && localPrice != null &&
+              (localPrice - sellingPrice).abs() > 0.000001) {
+            batchSellingPriceMismatch++;
+            mismatch.add('selling_price');
+          }
+          if (localExpiry != cloudExpiry) {
+            batchExpiryMismatch++;
+            mismatch.add('expiry_date');
+          }
+          if (expectedLocalProductId != null && localProductId != expectedLocalProductId) {
+            batchProductMismatch++;
+            mismatch.add('product');
+          }
+          if (cloudSupplierName.isNotEmpty && localSupplierName.isNotEmpty &&
+              localSupplierName != cloudSupplierName) {
+            batchSupplierMismatch++;
+            mismatch.add('supplier');
+          }
+          if (mismatch.isNotEmpty && batchMismatchSamples.length < 50) {
+            batchMismatchSamples.add({
+              'cloud_batch_id': batchId,
+              'local_batch_id': (localMatch['id'] ?? '').toString(),
+              'source_key': sourceKey,
+              'fields': mismatch.join(', '),
+            });
+          }
+        }
         final productReady = localProductIds.contains(productId);
         final supplierReady = supplierId.isEmpty || localSupplierIds.contains(supplierId);
         if (productReady && supplierReady) eligible++;
@@ -383,6 +473,15 @@ class AndroidCloudPullService {
       'source_key_collisions': sourceKeyCollisions,
       'source_key_matched': sourceKeyMatched,
       'cloud_batch_uuid_matched': cloudBatchUuidMatched,
+      'batch_comparable_by_source_key': batchComparableBySourceKey,
+      'batch_ambiguous_source_key': batchAmbiguousSourceKey,
+      'batch_qty_mismatch': batchQtyMismatch,
+      'batch_buying_cost_mismatch': batchBuyingCostMismatch,
+      'batch_selling_price_mismatch': batchSellingPriceMismatch,
+      'batch_expiry_mismatch': batchExpiryMismatch,
+      'batch_product_mismatch': batchProductMismatch,
+      'batch_supplier_mismatch': batchSupplierMismatch,
+      'batch_mismatch_samples': batchMismatchSamples,
       'cloud_deleted_batches': cloudDeletedBatches,
       'cloud_zero_qty_batches': cloudZeroQtyBatches,
       'active_batches': activeBatches,
