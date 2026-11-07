@@ -57,6 +57,7 @@ class AndroidOutboxSyncService {
       'p_sale': {
         'id': saleUuid, 'receipt_number': sale['receipt_number'],
         'created_at': sale['created_at'], 'total': sale['total'],
+        'profit': sale['profit'] ?? 0,
       },
       'p_items': items,
     });
