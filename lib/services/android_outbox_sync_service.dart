@@ -156,8 +156,8 @@ class AndroidOutboxSyncService {
     if (productUuid.isEmpty) throw StateError('Adjustment Product UUID မရှိပါ');
 
     final movementRows = await db.query('stock_movements',
-        where: 'product_id = ? AND created_at = ? AND kind IN (?, ?)',
-        whereArgs: [adjustment['product_id'], adjustment['created_at'],
+        where: 'adjustment_id = ? AND product_id = ? AND kind IN (?, ?)',
+        whereArgs: [adjustment['id'], adjustment['product_id'],
           'stock_adjustment_in', 'stock_adjustment_out'],
         orderBy: 'id ASC');
     if (movementRows.isEmpty) {
