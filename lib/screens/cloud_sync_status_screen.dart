@@ -17,6 +17,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool pulling = false;
   bool pullingExpenses = false;
   Map<String, dynamic> expensePullResult = {};
+  bool pullingMovements = false;
+  Map<String, dynamic> movementPullResult = {};
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   Map<String, dynamic> batchPreview = {};
@@ -143,6 +145,25 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         SnackBar(content: Text('Expense ပြန်ယူမအောင်မြင်ပါ: $e')));
     } finally {
       if (mounted) setState(() => pullingExpenses = false);
+    }
+  }
+
+  Future<void> _pullMovementsNow() async {
+    if (pullingMovements) return;
+    setState(() => pullingMovements = true);
+    try {
+      final result = await AndroidCloudPullService.instance.pullStockMovements();
+      if (!mounted) return;
+      setState(() => movementPullResult = result);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Stock Movement ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ ပြင် ${result['updated']} ခု၊ Conflict ${result['conflicts']} ခု။ လက်ကျန် Qty မပြောင်းပါ။'),
+      ));
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Stock Movement ပြန်ယူမအောင်မြင်ပါ: $e')));
+    } finally {
+      if (mounted) setState(() => pullingMovements = false);
     }
   }
 
@@ -287,6 +308,30 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('အသစ်ထည့်', '${expensePullResult['inserted'] ?? 0}'),
               _line('ပြင်ဆင်', '${expensePullResult['updated'] ?? 0}'),
               _line('Conflict', '${expensePullResult['conflicts'] ?? 0}'),
+            ],
+          ],
+        ))),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Cloud Stock Movement မှတ်တမ်းပြန်ယူခြင်း (Read-only)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Cloud မှ Stock အဝင်/အထွက် မှတ်တမ်းများကိုသာ Local သို့ ပြန်ယူပါမည်။ Batch လက်ကျန် Qty ကို တိုက်ရိုက်မပြောင်းပါ။ Product/Batch ချိတ်ဆက်မှုမရှိသော မှတ်တမ်းများကို Conflict အဖြစ်ကျော်ထားပါမည်။'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: pullingMovements || loading ? null : _pullMovementsNow,
+              icon: pullingMovements
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.history),
+              label: Text(pullingMovements ? 'Movement ပြန်ယူနေသည်...' : 'Stock Movement ပြန်ယူရန်'),
+            ),
+            if (movementPullResult.isNotEmpty) ...[
+              const Divider(),
+              _line('ဖတ်ယူခဲ့သော Movement', '${movementPullResult['received'] ?? 0}'),
+              _line('အသစ်ထည့်', '${movementPullResult['inserted'] ?? 0}'),
+              _line('ပြင်ဆင်', '${movementPullResult['updated'] ?? 0}'),
+              _line('Conflict', '${movementPullResult['conflicts'] ?? 0}'),
             ],
           ],
         ))),
