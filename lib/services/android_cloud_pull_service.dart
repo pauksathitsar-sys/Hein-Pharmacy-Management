@@ -209,6 +209,11 @@ class AndroidCloudPullService {
     final localBatchIds = localBatches.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localBatchSourceKeys = localBatches.map((r) => (r['source_key'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localUnsynced = localBatches.where((r) => (r['sync_status'] ?? 'local').toString() != 'synced').length;
+    final localBatchCount = localBatches.length;
+    final localBatchQty = localBatches.fold<double>(
+      0,
+      (sum, row) => sum + ((row['qty'] as num?)?.toDouble() ?? 0),
+    );
 
     final cloudProductIds = <String>{};
     var cloudProductOffset = 0;
@@ -249,6 +254,8 @@ class AndroidCloudPullService {
     var cloudDeletedBatches = 0;
     var cloudZeroQtyBatches = 0;
     var eligible = 0;
+    var safeImportPreview = 0;
+    var skippedDeletedOrUnlinked = 0;
     var totalQty = 0.0;
     var totalCostValue = 0.0;
     var totalRetailValue = 0.0;
@@ -338,6 +345,16 @@ class AndroidCloudPullService {
         final productReady = localProductIds.contains(productId);
         final supplierReady = supplierId.isEmpty || localSupplierIds.contains(supplierId);
         if (productReady && supplierReady) eligible++;
+        final isDeleted = row['deleted_at'] != null;
+        final hasSourceCollision = sourceKey.isNotEmpty &&
+            localBatchSourceKeys.contains(sourceKey) && !localBatchIds.contains(batchId);
+        final isAlreadyPresent = localBatchIds.contains(batchId);
+        if (!isDeleted && productReady && supplierReady &&
+            !hasSourceCollision && !isAlreadyPresent && localUnsynced == 0) {
+          safeImportPreview++;
+        } else {
+          skippedDeletedOrUnlinked++;
+        }
       }
       if (rows.length < pageSize) break;
       offset += pageSize;
@@ -365,7 +382,11 @@ class AndroidCloudPullService {
       'missing_buying_cost': missingBuyingCost,
       'missing_selling_price': missingSellingPrice,
       'eligible_preview': eligible,
+      'local_batch_count': localBatchCount,
+      'local_batch_qty': localBatchQty,
       'local_unsynced_batches': localUnsynced,
+      'safe_import_preview': safeImportPreview,
+      'skipped_deleted_or_unlinked': skippedDeletedOrUnlinked,
       'missing_product_samples': missingProductSamples,
       'missing_supplier_samples': missingSupplierSamples,
     };
