@@ -15,7 +15,7 @@ class DatabaseHelper {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 9,
+    _db = await openDatabase(path, version: 10,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -69,6 +69,11 @@ class DatabaseHelper {
           // Existing local integer IDs and all pharmacy data remain unchanged.
           await _ensureCloudSyncSchema(db);
         }
+        if (oldVersion < 10) {
+          // Link each adjustment movement to its exact parent adjustment.
+          // Existing rows remain unlinked and are deliberately not guessed by timestamp.
+          await _ensureCloudSyncSchema(db);
+        }
       });
     return _db!;
   }
@@ -94,6 +99,9 @@ class DatabaseHelper {
       final info = await db.rawQuery('PRAGMA table_info($table)');
       final columns = info.map((row) => row['name'] as String).toSet();
       if (info.isEmpty) continue;
+      if (table == 'stock_movements' && !columns.contains('adjustment_id')) {
+        await db.execute('ALTER TABLE stock_movements ADD COLUMN adjustment_id INTEGER');
+      }
       if (!columns.contains('cloud_uuid')) {
         await db.execute('ALTER TABLE $table ADD COLUMN cloud_uuid TEXT');
       }
@@ -683,6 +691,13 @@ class DatabaseHelper {
         'product_id': productId, 'system_qty': systemQty, 'counted_qty': countedQty,
         'difference': difference, 'reason': reason.trim(), 'created_at': now,
       });
+      if (movementIds.isNotEmpty) {
+        final placeholders = List.filled(movementIds.length, '?').join(',');
+        await txn.rawUpdate(
+          'UPDATE stock_movements SET adjustment_id=? WHERE id IN ($placeholders)',
+          [id, ...movementIds],
+        );
+      }
       for (final batchId in changedBatchIds.toSet()) { await _queueSyncRow(txn, 'batches', batchId); }
       for (final movementId in movementIds) { await _queueSyncRow(txn, 'stock_movements', movementId); }
       await _queueSyncRow(txn, 'stock_adjustments', id);
