@@ -249,6 +249,13 @@ class AndroidCloudPullService {
     var cloudDeletedBatches = 0;
     var cloudZeroQtyBatches = 0;
     var eligible = 0;
+    var totalQty = 0.0;
+    var totalCostValue = 0.0;
+    var totalRetailValue = 0.0;
+    var missingExpiry = 0;
+    var missingBuyingCost = 0;
+    var missingSellingPrice = 0;
+    var activeBatches = 0;
     final missingProductSamples = <Map<String, String>>[];
     final missingSupplierSamples = <Map<String, String>>[];
     var offset = 0;
@@ -267,8 +274,27 @@ class AndroidCloudPullService {
         if (sourceKey.isNotEmpty && localBatchSourceKeys.contains(sourceKey) && !localBatchIds.contains(batchId)) {
           sourceKeyCollisions++;
         }
-        if (row['deleted_at'] != null) cloudDeletedBatches++;
-        if (((row['qty'] as num?)?.toDouble() ?? 0) == 0) cloudZeroQtyBatches++;
+        if (row['deleted_at'] != null) {
+          cloudDeletedBatches++;
+        } else {
+          activeBatches++;
+        }
+        final qty = (row['qty'] as num?)?.toDouble() ?? 0;
+        final buyingCost = (row['buying_cost'] as num?)?.toDouble();
+        final sellingPrice = (row['selling_price'] as num?)?.toDouble();
+        totalQty += qty;
+        if (buyingCost == null) {
+          missingBuyingCost++;
+        } else {
+          totalCostValue += qty * buyingCost;
+        }
+        if (sellingPrice == null) {
+          missingSellingPrice++;
+        } else {
+          totalRetailValue += qty * sellingPrice;
+        }
+        if ((row['expiry_date'] ?? '').toString().trim().isEmpty) missingExpiry++;
+        if (qty == 0) cloudZeroQtyBatches++;
         if (cloudProductIds.contains(productId)) {
           productFkValidCloud++;
         } else {
@@ -331,6 +357,13 @@ class AndroidCloudPullService {
       'source_key_collisions': sourceKeyCollisions,
       'cloud_deleted_batches': cloudDeletedBatches,
       'cloud_zero_qty_batches': cloudZeroQtyBatches,
+      'active_batches': activeBatches,
+      'total_qty': totalQty,
+      'total_buying_value': totalCostValue,
+      'total_selling_value': totalRetailValue,
+      'missing_expiry_date': missingExpiry,
+      'missing_buying_cost': missingBuyingCost,
+      'missing_selling_price': missingSellingPrice,
       'eligible_preview': eligible,
       'local_unsynced_batches': localUnsynced,
       'missing_product_samples': missingProductSamples,
