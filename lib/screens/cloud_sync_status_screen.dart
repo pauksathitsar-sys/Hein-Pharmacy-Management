@@ -342,6 +342,27 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('Sync Status မရှိသော Local Batch', '${batchPreview['local_null_sync_status_batches'] ?? 0}'),
               _line('Pending/Failed အခြေအနေရှိသော Local Batch', '${batchPreview['local_explicit_unsynced_batches'] ?? 0}'),
               _line('Cloud Batch UUID တူညီသော Local Batch', '${batchPreview['cloud_batch_uuid_matched'] ?? 0}'),
+              _line('Source Key ဖြင့် တစ်ခုတည်း ကိုက်ညီ', '${batchPreview['batch_comparable_by_source_key'] ?? 0}'),
+              _line('Source Key ထပ်နေ၍ မဆုံးဖြတ်နိုင်', '${batchPreview['batch_ambiguous_source_key'] ?? 0}'),
+              const Divider(),
+              const Text('Local / Cloud Batch ကွာခြားချက်', style: TextStyle(fontWeight: FontWeight.bold)),
+              _line('Qty မတူသော Batch', '${batchPreview['batch_qty_mismatch'] ?? 0}'),
+              _line('ဝယ်ရင်းဈေး မတူသော Batch', '${batchPreview['batch_buying_cost_mismatch'] ?? 0}'),
+              _line('ရောင်းဈေး မတူသော Batch', '${batchPreview['batch_selling_price_mismatch'] ?? 0}'),
+              _line('Expiry Date မတူသော Batch', '${batchPreview['batch_expiry_mismatch'] ?? 0}'),
+              _line('Product ချိတ်ဆက်မှု မတူသော Batch', '${batchPreview['batch_product_mismatch'] ?? 0}'),
+              _line('Supplier မတူသော Batch', '${batchPreview['batch_supplier_mismatch'] ?? 0}'),
+              if ((batchPreview['batch_mismatch_samples'] as List?)?.isNotEmpty == true) ...[
+                const Divider(),
+                const Text('ကွာခြားချက် နမူနာ (အများဆုံး 50 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ...((batchPreview['batch_mismatch_samples'] as List)
+                    .cast<Map<String, String>>()
+                    .map((item) => ListTile(
+                      dense: true,
+                      title: Text('Cloud Batch: ${item['cloud_batch_id']}'),
+                      subtitle: Text('Local #${item['local_batch_id']} • ${item['fields']}'),
+                    ))),
+              ],
               _line('Source Key တူညီသော Batch', '${batchPreview['source_key_matched'] ?? 0}'),
               _line('လုံခြုံစွာ Import ပြင်ဆင်နိုင်သော Batch', '${batchPreview['safe_import_preview'] ?? 0}'),
               _line('မထည့်သင့်သေးသော Batch', '${batchPreview['skipped_deleted_or_unlinked'] ?? 0}'),
