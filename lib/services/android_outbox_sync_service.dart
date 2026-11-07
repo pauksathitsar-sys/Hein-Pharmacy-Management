@@ -17,6 +17,143 @@ class AndroidOutboxSyncService {
 
   static const _directTables = <String>{'suppliers', 'products'};
 
+
+  Future<Map<String, dynamic>> _syncSale(
+    SupabaseClient client, dynamic db, String pharmacyId, String deviceId,
+    String saleUuid,
+  ) async {
+    final headers = await db.query('sales',
+        where: 'cloud_uuid = ?', whereArgs: [saleUuid], limit: 1);
+    if (headers.isEmpty) throw StateError('Local Sale မတွေ့ပါ');
+    final sale = headers.first;
+    final rows = await db.rawQuery('''
+      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid
+      FROM sale_items si
+      JOIN products p ON p.id = si.product_id
+      JOIN batches b ON b.id = si.batch_id
+      WHERE si.sale_id = ? ORDER BY si.id
+    ''', [sale['id']]);
+    if (rows.isEmpty) throw StateError('Sale Item မရှိပါ');
+    final items = <Map<String, dynamic>>[];
+    final related = <Map<String, String>>[];
+    for (final row in rows) {
+      final productUuid = (row['product_uuid'] ?? '').toString();
+      final batchUuid = (row['batch_uuid'] ?? '').toString();
+      final itemUuid = (row['cloud_uuid'] ?? '').toString();
+      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty) {
+        throw StateError('Sale Item တွင် Product/Batch/Item UUID မပြည့်စုံပါ');
+      }
+      items.add({
+        'id': itemUuid, 'product_id': productUuid, 'batch_id': batchUuid,
+        'qty': row['qty'], 'unit_price': row['unit_price'],
+        'unit_cost': row['unit_cost'],
+      });
+      related.add({'table': 'sale_items', 'uuid': itemUuid});
+      related.add({'table': 'batches', 'uuid': batchUuid});
+    }
+    final response = await client.rpc('record_pharmacy_sale', params: {
+      'p_operation_id': saleUuid, 'p_pharmacy_id': pharmacyId,
+      'p_device_id': deviceId,
+      'p_sale': {
+        'id': saleUuid, 'receipt_number': sale['receipt_number'],
+        'created_at': sale['created_at'], 'total': sale['total'],
+      },
+      'p_items': items,
+    });
+    final result = Map<String, dynamic>.from(response as Map);
+    if (result['status'] == 'accepted') {
+      related.add({'table': 'sales', 'uuid': saleUuid});
+      await _markTransactionRowsSynced(db, related);
+    }
+    return result;
+  }
+
+  Future<Map<String, dynamic>> _syncPurchase(
+    SupabaseClient client, dynamic db, String pharmacyId, String deviceId,
+    String purchaseUuid,
+  ) async {
+    final headers = await db.query('purchase_headers',
+        where: 'cloud_uuid = ?', whereArgs: [purchaseUuid], limit: 1);
+    if (headers.isEmpty) throw StateError('Local Purchase မတွေ့ပါ');
+    final purchase = headers.first;
+    final rows = await db.rawQuery('''
+      SELECT pi.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
+        b.selling_price, b.expiry_date, b.supplier AS batch_supplier,
+        b.source_key
+      FROM purchase_items pi
+      JOIN products p ON p.id = pi.product_id
+      JOIN batches b ON b.id = pi.batch_id
+      WHERE pi.purchase_id = ? ORDER BY pi.id
+    ''', [purchase['id']]);
+    if (rows.isEmpty) throw StateError('Purchase Item မရှိပါ');
+    final supplierName = (purchase['supplier'] ?? '').toString().trim();
+    String? supplierUuid;
+    if (supplierName.isNotEmpty) {
+      final suppliers = await db.query('suppliers', columns: ['cloud_uuid'],
+          where: 'LOWER(TRIM(name)) = LOWER(?)',
+          whereArgs: [supplierName], limit: 1);
+      if (suppliers.isNotEmpty) {
+        final value = (suppliers.first['cloud_uuid'] ?? '').toString();
+        if (value.isNotEmpty) supplierUuid = value;
+      }
+      if (supplierUuid == null) {
+        throw StateError('Purchase Supplier UUID မတွေ့ပါ: $supplierName');
+      }
+    }
+    final items = <Map<String, dynamic>>[];
+    final related = <Map<String, String>>[];
+    for (final row in rows) {
+      final productUuid = (row['product_uuid'] ?? '').toString();
+      final batchUuid = (row['batch_uuid'] ?? '').toString();
+      final itemUuid = (row['cloud_uuid'] ?? '').toString();
+      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty) {
+        throw StateError('Purchase Item တွင် Product/Batch/Item UUID မပြည့်စုံပါ');
+      }
+      final itemSupplier = (row['batch_supplier'] ?? supplierName).toString().trim();
+      items.add({
+        'id': itemUuid, 'product_id': productUuid, 'batch_id': batchUuid,
+        'qty': row['qty'], 'cost': row['cost'],
+        'selling_price': row['selling_price'],
+        'expiry_date': row['expiry_date'],
+        'supplier_id': supplierUuid, 'supplier_name': itemSupplier,
+        'source_key': row['source_key'],
+      });
+      related.add({'table': 'purchase_items', 'uuid': itemUuid});
+      related.add({'table': 'batches', 'uuid': batchUuid});
+    }
+    final response = await client.rpc('record_pharmacy_purchase', params: {
+      'p_operation_id': purchaseUuid, 'p_pharmacy_id': pharmacyId,
+      'p_device_id': deviceId,
+      'p_purchase': {
+        'id': purchaseUuid, 'created_at': purchase['created_at'],
+        'total': purchase['total'], 'supplier_id': supplierUuid,
+        'supplier_name': supplierName,
+      },
+      'p_items': items,
+    });
+    final result = Map<String, dynamic>.from(response as Map);
+    if (result['status'] == 'accepted') {
+      related.add({'table': 'purchase_headers', 'uuid': purchaseUuid});
+      await _markTransactionRowsSynced(db, related);
+    }
+    return result;
+  }
+
+  Future<void> _markTransactionRowsSynced(
+    dynamic db, List<Map<String, String>> rows,
+  ) async {
+    await db.transaction((txn) async {
+      for (final row in rows) {
+        await txn.update(row['table']!, {'sync_status': 'synced'},
+            where: 'cloud_uuid = ?', whereArgs: [row['uuid']]);
+        await txn.update('sync_outbox', {
+          'status': 'synced', 'last_error': null,
+        }, where: 'entity_type = ? AND entity_uuid = ?',
+            whereArgs: [row['table'], row['uuid']]);
+      }
+    });
+  }
+
   Future<Map<String, dynamic>> syncPending({int limit = 50}) async {
     if (_running) {
       return {'status': 'busy', 'sent': 0, 'failed': 0, 'deferred': 0};
@@ -72,12 +209,43 @@ class AndroidOutboxSyncService {
 
       for (final entry in queue) {
         final table = (entry['entity_type'] ?? '').toString();
-        if (!_directTables.contains(table) ||
-            (entry['operation'] ?? 'upsert') != 'upsert') {
+        final outboxId = (entry['id'] as num).toInt();
+        if ((entry['operation'] ?? 'upsert') != 'upsert') {
           deferred++;
           continue;
         }
-        final outboxId = (entry['id'] as num).toInt();
+        if (table == 'sales' || table == 'purchase_headers') {
+          await db.update('sync_outbox', {'status': 'in_progress'},
+              where: 'id = ?', whereArgs: [outboxId]);
+          try {
+            final result = table == 'sales'
+                ? await _syncSale(client, db, pharmacyId, deviceId,
+                    entry['entity_uuid'].toString())
+                : await _syncPurchase(client, db, pharmacyId, deviceId,
+                    entry['entity_uuid'].toString());
+            if (result['status'] == 'accepted') {
+              sent++;
+            } else {
+              failed++;
+              await db.update('sync_outbox', {
+                'status': 'conflict',
+                'last_error': jsonEncode(result),
+              }, where: 'id = ?', whereArgs: [outboxId]);
+            }
+          } catch (e) {
+            failed++;
+            await db.update('sync_outbox', {
+              'status': 'failed',
+              'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1,
+              'last_error': e.toString(),
+            }, where: 'id = ?', whereArgs: [outboxId]);
+          }
+          continue;
+        }
+        if (!_directTables.contains(table)) {
+          deferred++;
+          continue;
+        }
         await db.update('sync_outbox', {'status': 'in_progress'},
             where: 'id = ?', whereArgs: [outboxId]);
         try {
