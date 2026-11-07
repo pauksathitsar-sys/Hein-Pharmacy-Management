@@ -140,6 +140,94 @@ class AndroidOutboxSyncService {
     return result;
   }
 
+  Future<Map<String, dynamic>> _syncStockAdjustment(
+    SupabaseClient client, dynamic db, String pharmacyId, String deviceId,
+    String adjustmentUuid, String operationUuid,
+  ) async {
+    final rows = await db.query('stock_adjustments',
+        where: 'cloud_uuid = ?', whereArgs: [adjustmentUuid], limit: 1);
+    if (rows.isEmpty) throw StateError('Local Stock Adjustment မတွေ့ပါ');
+    final adjustment = rows.first;
+    final productRows = await db.query('products',
+        columns: ['cloud_uuid'], where: 'id = ?',
+        whereArgs: [adjustment['product_id']], limit: 1);
+    final productUuid = productRows.isEmpty
+        ? '' : (productRows.first['cloud_uuid'] ?? '').toString();
+    if (productUuid.isEmpty) throw StateError('Adjustment Product UUID မရှိပါ');
+
+    final movementRows = await db.query('stock_movements',
+        where: 'product_id = ? AND created_at = ? AND kind IN (?, ?)',
+        whereArgs: [adjustment['product_id'], adjustment['created_at'],
+          'stock_adjustment_in', 'stock_adjustment_out'],
+        orderBy: 'id ASC');
+    if (movementRows.isEmpty) {
+      throw StateError('Adjustment နှင့်သက်ဆိုင်သော Stock Movement မတွေ့ပါ');
+    }
+    final batchChanges = <String, Map<String, dynamic>>{};
+    final movements = <Map<String, dynamic>>[];
+    final related = <Map<String, String>>[];
+    for (final movement in movementRows) {
+      final movementUuid = (movement['cloud_uuid'] ?? '').toString();
+      final batchId = movement['batch_id'];
+      if (movementUuid.isEmpty || batchId == null) {
+        throw StateError('Adjustment Movement UUID သို့မဟုတ် Batch ID မရှိပါ');
+      }
+      final batchRows = await db.query('batches',
+          where: 'id = ?', whereArgs: [batchId], limit: 1);
+      if (batchRows.isEmpty) throw StateError('Adjustment Batch မတွေ့ပါ');
+      final batch = batchRows.first;
+      final batchUuid = (batch['cloud_uuid'] ?? '').toString();
+      if (batchUuid.isEmpty) throw StateError('Adjustment Batch UUID မရှိပါ');
+      final kind = (movement['kind'] ?? '').toString();
+      final qty = (movement['qty'] as num?)?.toDouble();
+      final localQty = (batch['qty'] as num?)?.toDouble();
+      if (qty == null || qty <= 0 || localQty == null || localQty < 0) {
+        throw StateError('Adjustment Movement Qty မမှန်ပါ');
+      }
+      final change = batchChanges.putIfAbsent(batchUuid, () => {
+        'id': batchUuid,
+        'new_qty': localQty,
+        'expected_qty': kind == 'stock_adjustment_in' ? null : localQty,
+        'buying_cost': batch['buying_cost'] ?? 0,
+        'selling_price': batch['selling_price'] ?? 0,
+        'expiry_date': batch['expiry_date'],
+        'supplier_name': batch['supplier'],
+        'source_key': batch['source_key'],
+      });
+      if (kind == 'stock_adjustment_out') {
+        change['expected_qty'] = (change['expected_qty'] as num? ?? localQty).toDouble() + qty;
+      }
+      movements.add({
+        'id': movementUuid, 'batch_id': batchUuid, 'kind': kind,
+        'qty': qty, 'created_at': movement['created_at'],
+      });
+      related.add({'table': 'stock_movements', 'uuid': movementUuid});
+      related.add({'table': 'batches', 'uuid': batchUuid});
+    }
+
+    final response = await client.rpc('record_pharmacy_stock_adjustment', params: {
+      'p_operation_id': operationUuid,
+      'p_pharmacy_id': pharmacyId,
+      'p_device_id': deviceId,
+      'p_adjustment': {
+        'id': adjustmentUuid, 'product_id': productUuid,
+        'system_qty': adjustment['system_qty'],
+        'counted_qty': adjustment['counted_qty'],
+        'difference': adjustment['difference'],
+        'reason': adjustment['reason'],
+        'created_at': adjustment['created_at'],
+      },
+      'p_batches': batchChanges.values.toList(),
+      'p_movements': movements,
+    });
+    final result = Map<String, dynamic>.from(response as Map);
+    if (result['status'] == 'accepted') {
+      related.add({'table': 'stock_adjustments', 'uuid': adjustmentUuid});
+      await _markTransactionRowsSynced(db, related);
+    }
+    return result;
+  }
+
   Future<void> _markTransactionRowsSynced(
     dynamic db, List<Map<String, String>> rows,
   ) async {
@@ -213,6 +301,33 @@ class AndroidOutboxSyncService {
         final outboxId = (entry['id'] as num).toInt();
         if ((entry['operation'] ?? 'upsert') != 'upsert') {
           deferred++;
+          continue;
+        }
+        if (table == 'stock_adjustments') {
+          await db.update('sync_outbox', {'status': 'in_progress'},
+              where: 'id = ?', whereArgs: [outboxId]);
+          try {
+            final result = await _syncStockAdjustment(
+              client, db, pharmacyId, deviceId,
+              entry['entity_uuid'].toString(),
+              entry['operation_uuid'].toString(),
+            );
+            if (result['status'] == 'accepted') {
+              sent++;
+            } else {
+              failed++;
+              await db.update('sync_outbox', {
+                'status': 'conflict', 'last_error': jsonEncode(result),
+              }, where: 'id = ?', whereArgs: [outboxId]);
+            }
+          } catch (e) {
+            failed++;
+            await db.update('sync_outbox', {
+              'status': 'failed',
+              'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1,
+              'last_error': e.toString(),
+            }, where: 'id = ?', whereArgs: [outboxId]);
+          }
           continue;
         }
         if (table == 'sales' || table == 'purchase_headers') {
