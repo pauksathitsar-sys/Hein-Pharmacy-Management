@@ -15,6 +15,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
   bool pulling = false;
+  bool pullingExpenses = false;
+  Map<String, dynamic> expensePullResult = {};
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   Map<String, dynamic> batchPreview = {};
@@ -122,6 +124,25 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       }
     } finally {
       if (mounted) setState(() => pulling = false);
+    }
+  }
+
+  Future<void> _pullExpensesNow() async {
+    if (pullingExpenses) return;
+    setState(() => pullingExpenses = true);
+    try {
+      final result = await AndroidCloudPullService.instance.pullExpenses();
+      if (!mounted) return;
+      setState(() => expensePullResult = result);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Expense Cloud မှ ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ ပြင် ${result['updated']} ခု၊ Conflict ${result['conflicts']} ခု'),
+      ));
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Expense ပြန်ယူမအောင်မြင်ပါ: $e')));
+    } finally {
+      if (mounted) setState(() => pullingExpenses = false);
     }
   }
 
@@ -243,6 +264,30 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                   : const Icon(Icons.download),
               label: Text(pulling ? 'Cloud မှယူနေသည်...' : 'Cloud မှ Data ပြန်ယူရန်'),
             ),
+          ],
+        ))),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Cloud Expense ပြန်ယူခြင်း (Read-only)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Cloud မှ အသုံးစရိတ်မှတ်တမ်းများကို Local သို့ ပြန်ယူပါမည်။ Local မှ Sync မပြီးသေးသော Expense များကို မအစားထိုးဘဲ Conflict အဖြစ်ထားပါမည်။ Stock နှင့် အရောင်း/အဝယ်စာရင်းကို မပြောင်းလဲပါ။'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: pullingExpenses || loading ? null : _pullExpensesNow,
+              icon: pullingExpenses
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.download_for_offline_outlined),
+              label: Text(pullingExpenses ? 'Expense ပြန်ယူနေသည်...' : 'Cloud Expense ပြန်ယူရန်'),
+            ),
+            if (expensePullResult.isNotEmpty) ...[
+              const Divider(),
+              _line('ဖတ်ယူခဲ့သော Expense', '${expensePullResult['received'] ?? 0}'),
+              _line('အသစ်ထည့်', '${expensePullResult['inserted'] ?? 0}'),
+              _line('ပြင်ဆင်', '${expensePullResult['updated'] ?? 0}'),
+              _line('Conflict', '${expensePullResult['conflicts'] ?? 0}'),
+            ],
           ],
         ))),
         const SizedBox(height: 12),
