@@ -337,6 +337,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               _line('Local တွင် ရှိပြီးသား', '${batchPreview['already_present'] ?? 0}'),
               _line('Product ချိတ်ဆက်မှုအရ စစ်ဆေးနိုင်', '${batchPreview['eligible_preview'] ?? 0}'),
               _line('Local မ Sync ရသေးသော Batch', '${batchPreview['local_unsynced_batches'] ?? 0}'),
+              _line('Source Key တိုက်မိနိုင်သော Batch', '${batchPreview['source_key_collisions'] ?? 0}'),
+              _line('Cloud မှ ဖျက်ထားသော Batch', '${batchPreview['cloud_deleted_batches'] ?? 0}'),
+              _line('Qty သုညဖြစ်သော Batch', '${batchPreview['cloud_zero_qty_batches'] ?? 0}'),
               if ((batchPreview['missing_product_samples'] as List?)?.isNotEmpty == true) ...[
                 const Divider(),
                 const Text('Product FK မချိတ်ဆက်သော နမူနာ (အများဆုံး 10 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
