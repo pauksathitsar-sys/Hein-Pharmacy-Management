@@ -246,6 +246,112 @@ class AndroidCloudPullService {
       'inserted': inserted, 'updated': updated, 'conflicts': conflicts};
   }
 
+  /// Pulls immutable stock-adjustment history only. It never changes batches,
+  /// stock quantities, or applies the adjustment difference a second time.
+  Future<Map<String, dynamic>> pullStockAdjustments({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    final products = await db.query('products', columns: ['id', 'cloud_uuid']);
+    final productIds = <String, int>{};
+    for (final row in products) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isNotEmpty) productIds[uuid] = (row['id'] as num).toInt();
+    }
+
+    var received = 0, inserted = 0, unchanged = 0, conflicts = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('stock_adjustments')
+          .select('id,product_id,system_qty,counted_qty,difference,reason,created_at')
+          .eq('pharmacy_id', pharmacyId).order('created_at').order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String, dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final productId = productIds[(remote['product_id'] ?? '').toString()];
+        final systemQty = (remote['system_qty'] as num?)?.toDouble();
+        final countedQty = (remote['counted_qty'] as num?)?.toDouble();
+        final difference = (remote['difference'] as num?)?.toDouble();
+        final reason = (remote['reason'] ?? '').toString().trim();
+        final arithmeticValid = systemQty != null && countedQty != null &&
+            difference != null &&
+            (difference - (countedQty - systemQty)).abs() < 0.000001;
+        if (cloudId.isEmpty || productId == null || !arithmeticValid ||
+            reason.isEmpty || (remote['created_at'] ?? '').toString().isEmpty) {
+          conflicts++;
+          continue;
+        }
+
+        await db.transaction((txn) async {
+          final found = await txn.query('stock_adjustments',
+              where: 'cloud_uuid = ?', whereArgs: [cloudId], limit: 1);
+          final local = found.isEmpty ? null : found.first;
+          if (local != null) {
+            final same = (local['product_id'] as num?)?.toInt() == productId &&
+                (((local['system_qty'] as num?)?.toDouble() ?? -1) - systemQty!).abs() < 0.000001 &&
+                (((local['counted_qty'] as num?)?.toDouble() ?? -1) - countedQty!).abs() < 0.000001 &&
+                (((local['difference'] as num?)?.toDouble() ?? -1) - difference!).abs() < 0.000001 &&
+                (local['reason'] ?? '').toString() == reason;
+            if (same) {
+              unchanged++;
+            } else {
+              await _recordConflict(txn, 'stock_adjustments', cloudId,
+                  Map<String, Object?>.from(local), remote,
+                  'Stock Adjustment သည် မှတ်တမ်းအဖြစ် မပြောင်းလဲနိုင်ပါ။ Local/Cloud အချက်အလက် မတူညီပါ');
+              conflicts++;
+            }
+            return;
+          }
+
+          final values = <String, Object?>{
+            'cloud_uuid': cloudId,
+            'product_id': productId,
+            'system_qty': systemQty,
+            'counted_qty': countedQty,
+            'difference': difference,
+            'reason': reason,
+            'created_at': remote['created_at'].toString(),
+            'sync_status': 'synced',
+            'sync_updated_at': remote['created_at'].toString(),
+          };
+          try {
+            await txn.insert('stock_adjustments', values,
+                conflictAlgorithm: ConflictAlgorithm.abort);
+            inserted++;
+          } catch (e) {
+            await _recordConflict(txn, 'stock_adjustments', cloudId,
+                <String, Object?>{}, remote,
+                'Stock Adjustment ကို Local တွင် ထည့်မရပါ: $e');
+            conflicts++;
+          }
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return {'status': 'completed', 'received': received,
+      'inserted': inserted, 'unchanged': unchanged, 'conflicts': conflicts};
+  }
+
   /// Pulls immutable stock movement history only. It never adjusts batch.qty.
   Future<Map<String, dynamic>> pullStockMovements({int pageSize = 200}) async {
     final client = Supabase.instance.client;
