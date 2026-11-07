@@ -208,7 +208,12 @@ class AndroidCloudPullService {
     final localSupplierIds = localSuppliers.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localBatchIds = localBatches.map((r) => (r['cloud_uuid'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
     final localBatchSourceKeys = localBatches.map((r) => (r['source_key'] ?? '').toString()).where((v) => v.isNotEmpty).toSet();
-    final localUnsynced = localBatches.where((r) => (r['sync_status'] ?? 'local').toString() != 'synced').length;
+    final localUnlinkedBatches = localBatches.where((r) => (r['cloud_uuid'] ?? '').toString().isEmpty).length;
+    final localExplicitUnsynced = localBatches.where((r) {
+      final status = (r['sync_status'] ?? '').toString().trim();
+      return status.isNotEmpty && status != 'synced';
+    }).length;
+    final localNullStatus = localBatches.where((r) => (r['sync_status'] ?? '').toString().trim().isEmpty).length;
     final localBatchCount = localBatches.length;
     final localBatchQty = localBatches.fold<double>(
       0,
@@ -251,6 +256,8 @@ class AndroidCloudPullService {
     var supplierFkOrphanCloud = 0;
     var alreadyPresent = 0;
     var sourceKeyCollisions = 0;
+    var sourceKeyMatched = 0;
+    var cloudBatchUuidMatched = 0;
     var cloudDeletedBatches = 0;
     var cloudZeroQtyBatches = 0;
     var eligible = 0;
@@ -278,9 +285,11 @@ class AndroidCloudPullService {
         final productId = (row['product_id'] ?? '').toString();
         final supplierId = (row['supplier_id'] ?? '').toString();
         final sourceKey = (row['source_key'] ?? '').toString();
-        if (sourceKey.isNotEmpty && localBatchSourceKeys.contains(sourceKey) && !localBatchIds.contains(batchId)) {
-          sourceKeyCollisions++;
+        if (sourceKey.isNotEmpty && localBatchSourceKeys.contains(sourceKey)) {
+          sourceKeyMatched++;
+          if (!localBatchIds.contains(batchId)) sourceKeyCollisions++;
         }
+        if (localBatchIds.contains(batchId)) cloudBatchUuidMatched++;
         if (row['deleted_at'] != null) {
           cloudDeletedBatches++;
         } else {
@@ -350,7 +359,7 @@ class AndroidCloudPullService {
             localBatchSourceKeys.contains(sourceKey) && !localBatchIds.contains(batchId);
         final isAlreadyPresent = localBatchIds.contains(batchId);
         if (!isDeleted && productReady && supplierReady &&
-            !hasSourceCollision && !isAlreadyPresent && localUnsynced == 0) {
+            !hasSourceCollision && !isAlreadyPresent) {
           safeImportPreview++;
         } else {
           skippedDeletedOrUnlinked++;
@@ -372,6 +381,8 @@ class AndroidCloudPullService {
       'cloud_supplier_fk_orphan': supplierFkOrphanCloud,
       'already_present': alreadyPresent,
       'source_key_collisions': sourceKeyCollisions,
+      'source_key_matched': sourceKeyMatched,
+      'cloud_batch_uuid_matched': cloudBatchUuidMatched,
       'cloud_deleted_batches': cloudDeletedBatches,
       'cloud_zero_qty_batches': cloudZeroQtyBatches,
       'active_batches': activeBatches,
@@ -384,7 +395,9 @@ class AndroidCloudPullService {
       'eligible_preview': eligible,
       'local_batch_count': localBatchCount,
       'local_batch_qty': localBatchQty,
-      'local_unsynced_batches': localUnsynced,
+      'local_unlinked_batches': localUnlinkedBatches,
+      'local_explicit_unsynced_batches': localExplicitUnsynced,
+      'local_null_sync_status_batches': localNullStatus,
       'safe_import_preview': safeImportPreview,
       'skipped_deleted_or_unlinked': skippedDeletedOrUnlinked,
       'missing_product_samples': missingProductSamples,
