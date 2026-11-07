@@ -307,8 +307,8 @@ class AndroidCloudPullService {
           final local = found.isEmpty ? null : found.first;
           if (local != null) {
             final same = (local['product_id'] as num?)?.toInt() == productId &&
-                (((local['system_qty'] as num?)?.toDouble() ?? -1) - systemQty!).abs() < 0.000001 &&
-                (((local['counted_qty'] as num?)?.toDouble() ?? -1) - countedQty!).abs() < 0.000001 &&
+                (((local['system_qty'] as num?)?.toDouble() ?? -1) - systemQty).abs() < 0.000001 &&
+                (((local['counted_qty'] as num?)?.toDouble() ?? -1) - countedQty).abs() < 0.000001 &&
                 (((local['difference'] as num?)?.toDouble() ?? -1) - difference!).abs() < 0.000001 &&
                 (local['reason'] ?? '').toString() == reason;
             if (same) {
