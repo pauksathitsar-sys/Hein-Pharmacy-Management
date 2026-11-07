@@ -170,6 +170,82 @@ class AndroidCloudPullService {
     }
   }
 
+  /// Read-only Cloud -> Local expense pull. Never changes stock or ledgers.
+  Future<Map<String, dynamic>> pullExpenses({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    var received = 0, inserted = 0, updated = 0, conflicts = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('expenses')
+          .select('id,category,amount,description,created_at,updated_at,deleted_at,version')
+          .eq('pharmacy_id', pharmacyId).order('created_at').order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String, dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final category = (remote['category'] ?? '').toString().trim();
+        final amount = (remote['amount'] as num?)?.toDouble();
+        if (cloudId.isEmpty || category.isEmpty || amount == null || amount < 0) {
+          conflicts++;
+          continue;
+        }
+        await db.transaction((txn) async {
+          final found = await txn.query('expenses',
+              where: 'cloud_uuid = ?', whereArgs: [cloudId], limit: 1);
+          final local = found.isEmpty ? null : found.first;
+          if (local != null && (local['sync_status'] ?? 'local') != 'synced') {
+            await _recordConflict(txn, 'expenses', cloudId, local, remote,
+                'Local Expense သည် Sync မပြီးသေးသောကြောင့် Cloud data ကို မအစားထိုးပါ');
+            conflicts++;
+            return;
+          }
+          final values = <String, Object?>{
+            'cloud_uuid': cloudId, 'category': category, 'amount': amount,
+            'description': remote['description'],
+            'created_at': remote['created_at']?.toString(),
+            'deleted_at': remote['deleted_at']?.toString(),
+            'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
+            'sync_status': 'synced',
+            'sync_updated_at': remote['updated_at']?.toString(),
+          };
+          if (local == null) {
+            await txn.insert('expenses', values,
+                conflictAlgorithm: ConflictAlgorithm.abort);
+            inserted++;
+          } else {
+            await txn.update('expenses', values,
+                where: 'id = ?', whereArgs: [local['id']]);
+            updated++;
+          }
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return {'status': 'completed', 'received': received,
+      'inserted': inserted, 'updated': updated, 'conflicts': conflicts};
+  }
+
   /// Read-only batch dependency audit. Compares Cloud FK values against
   /// Cloud parent IDs and local cloud_uuid values; never changes local data.
   Future<Map<String, dynamic>> previewBatchPull({int pageSize = 200}) async {
