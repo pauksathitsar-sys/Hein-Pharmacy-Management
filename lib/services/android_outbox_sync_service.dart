@@ -15,7 +15,7 @@ class AndroidOutboxSyncService {
   static final instance = AndroidOutboxSyncService._();
   bool _running = false;
 
-  static const _directTables = <String>{'suppliers', 'products'};
+  static const _directTables = <String>{'suppliers', 'products', 'expenses'};
 
 
   Future<Map<String, dynamic>> _syncSale(
@@ -275,7 +275,7 @@ class AndroidOutboxSyncService {
               'created_at': row['created_at'],
               'updated_at': row['sync_updated_at'] ?? row['created_at'],
             });
-          } else {
+          } else if (table == 'products') {
             final name = (row['name'] ?? '').toString().trim();
             final nameKey = (row['name_key'] ?? '').toString().trim();
             if (name.isEmpty || nameKey.isEmpty) {
@@ -286,6 +286,21 @@ class AndroidOutboxSyncService {
               'name_key': nameKey,
               'barcode': row['barcode'],
               'min_stock': row['min_stock'] ?? 0,
+              'created_at': row['created_at'],
+              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              'deleted_at': row['deleted_at'],
+              'version': row['sync_version'] ?? 1,
+            });
+          } else if (table == 'expenses') {
+            final category = (row['category'] ?? '').toString().trim();
+            final amount = (row['amount'] as num?)?.toDouble();
+            if (category.isEmpty || amount == null || amount < 0) {
+              throw StateError('Expense Category သို့မဟုတ် Amount မမှန်ပါ');
+            }
+            payload.addAll({
+              'category': category,
+              'amount': amount,
+              'description': row['description'],
               'created_at': row['created_at'],
               'updated_at': row['sync_updated_at'] ?? row['created_at'],
               'deleted_at': row['deleted_at'],
