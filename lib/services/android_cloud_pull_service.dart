@@ -297,6 +297,23 @@ class AndroidCloudPullService {
             (difference - (countedQty - systemQty)).abs() < 0.000001;
         if (cloudId.isEmpty || productId == null || !arithmeticValid ||
             reason.isEmpty || (remote['created_at'] ?? '').toString().isEmpty) {
+          final problems = <String>[
+            if (cloudId.isEmpty) 'Cloud UUID မရှိပါ',
+            if (productId == null) 'Product UUID ကို Local Product နှင့် မချိတ်ဆက်နိုင်ပါ',
+            if (!arithmeticValid) 'System Qty / Counted Qty / Difference တွက်ချက်မှု မမှန်ပါ',
+            if (reason.isEmpty) 'Reason မရှိပါ',
+            if ((remote['created_at'] ?? '').toString().isEmpty) 'Created At မရှိပါ',
+          ];
+          await db.transaction((txn) async {
+            await _recordConflict(
+              txn, 'stock_adjustments', cloudId.isEmpty
+                  ? 'invalid-' + (remote['product_id'] ?? 'unknown').toString()
+                      + '-' + (remote['created_at'] ?? 'unknown').toString()
+                  : cloudId,
+              <String, Object?>{}, remote,
+              'Cloud Stock Adjustment ကို ပြန်ယူ၍မရပါ: ' + problems.join('၊ '),
+            );
+          });
           conflicts++;
           continue;
         }
