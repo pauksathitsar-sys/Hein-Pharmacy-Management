@@ -239,13 +239,13 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             : outboxErrorDetails.map((e) {
                 var detail = (e['last_error'] ?? '').toString().trim();
                 detail = detail.replaceAll(
-                  RegExp(r'(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*'),
+                  RegExp(r'(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'),
                   'Bearer [REDACTED]',
                 );
                 if (detail.length > 1200) {
                   detail = '${detail.substring(0, 1200)}… [ဖြတ်တောက်ထားသည်]';
                 }
-                return '  ${e['entity_type']} / ${e['status']} / ကြိုးစားမှု ${e['attempts']} ကြိမ်\\n'
+                return '  ${e['entity_type']} / ${e['status']} / ကြိုးစားမှု ${e['attempts']} ကြိမ်\n'
                     '  Error: $detail';
               })),
         'ကြိုးစားမှု ၅ ကြိမ်နှင့်အထက်ရှိ Queue: $stuckAtLimit',
