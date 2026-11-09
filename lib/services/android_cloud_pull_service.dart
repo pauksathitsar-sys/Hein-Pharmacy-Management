@@ -563,7 +563,7 @@ class AndroidCloudPullService {
                 ((local['selling_price'] as num?)?.toDouble() == price) &&
                 ((local['expiry_date'] ?? '').toString() == (expiry ?? '')) &&
                 ((local['supplier'] ?? '').toString() == supplierName) &&
-                ((local['deleted_at'] ?? '').toString() == (values['deleted_at'] ?? '').toString();
+                ((local['deleted_at'] ?? '').toString() == (values['deleted_at'] ?? '').toString());
             if (same) {
               unchanged++;
             } else {
