@@ -27,12 +27,29 @@ class AndroidOutboxSyncService {
     if (headers.isEmpty) throw StateError('Local Sale မတွေ့ပါ');
     final sale = headers.first;
     final rows = await db.rawQuery('''
-      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid
-      FROM sale_items si
+      WITH item_rows AS (
+        SELECT si.*,
+          ROW_NUMBER() OVER (PARTITION BY si.batch_id ORDER BY si.id) AS rn
+        FROM sale_items si WHERE si.sale_id = ?
+      ),
+      movement_rows AS (
+        SELECT sm.*,
+          ROW_NUMBER() OVER (PARTITION BY sm.batch_id ORDER BY sm.id) AS rn
+        FROM stock_movements sm
+        WHERE sm.kind = 'sale_out'
+          AND sm.created_at = (SELECT created_at FROM sales WHERE id = ?)
+          AND sm.batch_id IN (SELECT batch_id FROM sale_items WHERE sale_id = ?)
+      )
+      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
+        b.qty AS remaining_qty, sm.cloud_uuid AS movement_uuid,
+        sm.created_at AS movement_created_at
+      FROM item_rows si
       JOIN products p ON p.id = si.product_id
       JOIN batches b ON b.id = si.batch_id
-      WHERE si.sale_id = ? ORDER BY si.id
-    ''', [sale['id']]);
+      LEFT JOIN movement_rows sm
+        ON sm.batch_id = si.batch_id AND sm.rn = si.rn
+      ORDER BY si.id
+    ''', [sale['id'], sale['id'], sale['id']]);
     if (rows.isEmpty) throw StateError('Sale Item မရှိပါ');
     final items = <Map<String, dynamic>>[];
     final related = <Map<String, String>>[];
@@ -40,15 +57,20 @@ class AndroidOutboxSyncService {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
       final itemUuid = (row['cloud_uuid'] ?? '').toString();
-      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty) {
-        throw StateError('Sale Item တွင် Product/Batch/Item UUID မပြည့်စုံပါ');
+      final movementUuid = (row['movement_uuid'] ?? '').toString();
+      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
+          movementUuid.isEmpty || row['remaining_qty'] == null) {
+        throw StateError('Sale Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် လက်ကျန် မပြည့်စုံပါ');
       }
       items.add({
-        'id': itemUuid, 'product_id': productUuid, 'batch_id': batchUuid,
+        'id': itemUuid, 'movement_id': movementUuid,
+        'movement_created_at': row['movement_created_at'],
+        'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'unit_price': row['unit_price'],
-        'unit_cost': row['unit_cost'],
+        'unit_cost': row['unit_cost'], 'remaining_qty': row['remaining_qty'],
       });
       related.add({'table': 'sale_items', 'uuid': itemUuid});
+      related.add({'table': 'stock_movements', 'uuid': movementUuid});
       related.add({'table': 'batches', 'uuid': batchUuid});
     }
     final response = await client.rpc('record_pharmacy_sale', params: {
@@ -79,8 +101,14 @@ class AndroidOutboxSyncService {
     final purchase = headers.first;
     final rows = await db.rawQuery('''
       SELECT pi.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
-        b.selling_price, b.expiry_date, b.supplier AS batch_supplier,
-        b.source_key
+        b.qty AS remaining_qty, b.selling_price, b.expiry_date,
+        b.supplier AS batch_supplier, b.source_key,
+        (SELECT sm.cloud_uuid FROM stock_movements sm
+          WHERE sm.batch_id = b.id AND sm.kind = 'purchase_in'
+          ORDER BY sm.id LIMIT 1) AS movement_uuid,
+        (SELECT sm.created_at FROM stock_movements sm
+          WHERE sm.batch_id = b.id AND sm.kind = 'purchase_in'
+          ORDER BY sm.id LIMIT 1) AS movement_created_at
       FROM purchase_items pi
       JOIN products p ON p.id = pi.product_id
       JOIN batches b ON b.id = pi.batch_id
@@ -107,19 +135,25 @@ class AndroidOutboxSyncService {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
       final itemUuid = (row['cloud_uuid'] ?? '').toString();
-      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty) {
-        throw StateError('Purchase Item တွင် Product/Batch/Item UUID မပြည့်စုံပါ');
+      final movementUuid = (row['movement_uuid'] ?? '').toString();
+      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
+          movementUuid.isEmpty || row['remaining_qty'] == null) {
+        throw StateError('Purchase Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် လက်ကျန် မပြည့်စုံပါ');
       }
       final itemSupplier = (row['batch_supplier'] ?? supplierName).toString().trim();
       items.add({
-        'id': itemUuid, 'product_id': productUuid, 'batch_id': batchUuid,
+        'id': itemUuid, 'movement_id': movementUuid,
+        'movement_created_at': row['movement_created_at'],
+        'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'cost': row['cost'],
         'selling_price': row['selling_price'],
         'expiry_date': row['expiry_date'],
         'supplier_id': supplierUuid, 'supplier_name': itemSupplier,
         'source_key': row['source_key'],
+        'remaining_qty': row['remaining_qty'],
       });
       related.add({'table': 'purchase_items', 'uuid': itemUuid});
+      related.add({'table': 'stock_movements', 'uuid': movementUuid});
       related.add({'table': 'batches', 'uuid': batchUuid});
     }
     final response = await client.rpc('record_pharmacy_purchase', params: {
