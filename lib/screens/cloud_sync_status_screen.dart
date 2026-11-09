@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/database_helper.dart';
@@ -28,6 +29,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   String? error;
   Map<String, Object?> status = {};
   List<Map<String, Object?>> conflictRows = [];
+  bool runningDiagnostics = false;
+  String diagnosticsReport = '';
 
   @override
   void initState() { super.initState(); _load(); }
@@ -231,6 +234,65 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
+  Future<void> _runAllDiagnostics() async {
+    if (runningDiagnostics) return;
+    setState(() => runningDiagnostics = true);
+    try {
+      final db = await DatabaseHelper.instance.database;
+      Future<int> count(String sql) async =>
+          Sqflite.firstIntValue(await db.rawQuery(sql)) ?? 0;
+      final counts = <String, int>{
+        'ဆေးစာရင်း': await count('SELECT COUNT(*) FROM products'),
+        'Stock Batch': await count('SELECT COUNT(*) FROM batches'),
+        'Supplier': await count('SELECT COUNT(*) FROM suppliers'),
+        'အရောင်းဘောင်ချာ': await count('SELECT COUNT(*) FROM sales'),
+        'အရောင်းလိုင်း': await count('SELECT COUNT(*) FROM sale_items'),
+        'အဝယ်ဘောင်ချာ': await count('SELECT COUNT(*) FROM purchase_headers'),
+        'အဝယ်လိုင်း': await count('SELECT COUNT(*) FROM purchase_items'),
+        'အသုံးစရိတ်': await count('SELECT COUNT(*) FROM expenses'),
+        'Stock Movement': await count('SELECT COUNT(*) FROM stock_movements'),
+        'Sync Conflict': await count('SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL'),
+        'Sync မပြီးသေး': await count("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('pending','failed','in_progress')"),
+        'UUID မရှိသော ဆေး': await count("SELECT COUNT(*) FROM products WHERE cloud_uuid IS NULL OR TRIM(cloud_uuid)=''"),
+        'UUID ထပ်နေသော ဆေး': await count("SELECT COUNT(*) FROM (SELECT cloud_uuid FROM products WHERE cloud_uuid IS NOT NULL AND TRIM(cloud_uuid)<>'' GROUP BY cloud_uuid HAVING COUNT(*)>1)"),
+        'UUID ထပ်နေသော Batch': await count("SELECT COUNT(*) FROM (SELECT cloud_uuid FROM batches WHERE cloud_uuid IS NOT NULL AND TRIM(cloud_uuid)<>'' GROUP BY cloud_uuid HAVING COUNT(*)>1)"),
+        'UUID ထပ်နေသော Supplier': await count("SELECT COUNT(*) FROM (SELECT cloud_uuid FROM suppliers WHERE cloud_uuid IS NOT NULL AND TRIM(cloud_uuid)<>'' GROUP BY cloud_uuid HAVING COUNT(*)>1)"),
+        'အနုတ် Stock Batch': await count('SELECT COUNT(*) FROM batches WHERE qty < 0'),
+        'မချိတ်ဆက်မိသော အရောင်းလိုင်း': await count('SELECT COUNT(*) FROM sale_items i LEFT JOIN sales h ON h.id=i.sale_id LEFT JOIN products p ON p.id=i.product_id WHERE h.id IS NULL OR p.id IS NULL'),
+        'မချိတ်ဆက်မိသော အဝယ်လိုင်း': await count('SELECT COUNT(*) FROM purchase_items i LEFT JOIN purchase_headers h ON h.id=i.purchase_id LEFT JOIN products p ON p.id=i.product_id WHERE h.id IS NULL OR p.id IS NULL'),
+      };
+      final fk = await db.rawQuery('PRAGMA foreign_key_check');
+      final cloudOk = status['reachable'] == true;
+      final issueCount = counts.entries
+          .where((e) => e.key.contains('မရှိသော') || e.key.contains('ထပ်နေသော') ||
+              e.key.contains('အနုတ်') || e.key.contains('မချိတ်ဆက်မိသော'))
+          .fold<int>(0, (sum, e) => sum + e.value) + fk.length;
+      final lines = <String>[
+        'Hein ဆေးဆိုင် — စမ်းသပ်မှု အနှစ်ချုပ်',
+        'စစ်ဆေးချိန်: ${DateTime.now().toIso8601String()}',
+        'အခြေအနေ: ${issueCount == 0 ? 'Local စစ်ဆေးမှု အောင်မြင်' : 'ပြဿနာ/သတိပြုရန် တွေ့ရှိ'}',
+        'Cloud ဆက်သွယ်မှု: ${cloudOk ? 'အောင်မြင်' : 'မအောင်မြင်/မချိတ်ဆက်ရသေး'}',
+        'SQLite Foreign Key ပြဿနာ: ${fk.length}',
+        '',
+        '--- မှတ်တမ်းအရေအတွက် ---',
+        ...counts.entries.map((e) => '${e.key}: ${e.value}'),
+        '',
+        'မှတ်ချက်: ဤစစ်ဆေးမှုသည် Local Database ကိုသာ ဖတ်ရှုသည်။ Data မပြင်၊ မဖျက်၊ Cloud သို့ Upload မလုပ်ပါ။ Cloud ဆက်သွယ်မှုအောင်မြင်ခြင်းသည် Sync ပြီးကြောင်း အာမမခံပါ။',
+      ];
+      final report = lines.join('\n');
+      if (!mounted) return;
+      setState(() => diagnosticsReport = report);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('စစ်ဆေးမှုအားလုံး ပြီးပါပြီ။ ရလဒ်ကို ကူးယူနိုင်ပါပြီ။')),
+      );
+    } catch (e) {
+      if (mounted) setState(() => diagnosticsReport =
+          'စစ်ဆေးမှု မပြီးဆုံးပါ။\\nအမှား: $e');
+    } finally {
+      if (mounted) setState(() => runningDiagnostics = false);
+    }
+  }
+
   Future<void> _syncNow() async {
     if (syncing) return;
     setState(() => syncing = true);
@@ -272,6 +334,33 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     body: loading ? const Center(child: CircularProgressIndicator())
       : error != null ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(error!)))
       : ListView(padding: const EdgeInsets.all(16), children: [
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('တစ်ချက်နှိပ် စမ်းသပ်မှုအပြည့်အစုံ', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            const Text('Local Data အရေအတွက်၊ UUID ထပ်/မရှိ၊ Stock အနုတ်၊ အရောင်း/အဝယ် ချိတ်ဆက်မှု၊ Foreign Key နှင့် Sync Queue ကို တစ်ခါတည်း ဖတ်ရှုစစ်ဆေးပါမည်။ Data မပြောင်းလဲပါ။'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: runningDiagnostics ? null : _runAllDiagnostics,
+              icon: runningDiagnostics
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.fact_check),
+              label: Text(runningDiagnostics ? 'စစ်ဆေးနေသည်...' : 'စမ်းသပ်မှုအားလုံး စစ်ဆေးရန်'),
+            ),
+            if (diagnosticsReport.isNotEmpty) ...[
+              const Divider(),
+              SelectableText(diagnosticsReport),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => Clipboard.setData(ClipboardData(text: diagnosticsReport)),
+                icon: const Icon(Icons.copy),
+                label: const Text('ရလဒ်အားလုံး ကူးယူရန်'),
+              ),
+            ],
+          ],
+        ))),
+
         Card(child: Column(children: [
           _line('Cloud အကောင့်', '${status['email']}'),
           _line('ဆေးဆိုင်ချိတ်ဆက်မှု', (status['pharmacy_id'] ?? '') == '' ? 'မချိတ်ဆက်ရသေး' : 'ချိတ်ဆက်ထားသည်',
