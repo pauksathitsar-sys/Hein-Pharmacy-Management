@@ -170,6 +170,39 @@ class AndroidCloudPullService {
     }
   }
 
+
+  /// Pull all currently supported Cloud -> Local datasets in dependency order.
+  /// Catalogue is restored first so batch and ledger foreign keys can resolve.
+  /// Each pull remains idempotent and applies its own conflict safeguards.
+  Future<Map<String, dynamic>> pullAllAvailableData() async {
+    final results = <String, Map<String, dynamic>>{};
+    final errors = <String, String>{};
+    Future<void> run(String key, Future<Map<String, dynamic>> Function() action) async {
+      try {
+        results[key] = await action();
+      } catch (e) {
+        errors[key] = e.toString();
+      }
+    }
+
+    await run('catalogue', () => pullCatalogue());
+    if (results['catalogue']?['status'] == 'busy') {
+      return {'status': 'busy', 'results': results, 'errors': errors};
+    }
+    await run('batches', () => pullStockBatches());
+    await run('expenses', () => pullExpenses());
+    await run('movements', () => pullStockMovements());
+    await run('adjustments', () => pullStockAdjustments());
+
+    final failed = errors.isNotEmpty ||
+        results.values.any((value) => (value['conflicts'] as num? ?? 0) > 0);
+    return {
+      'status': failed ? 'completed_with_issues' : 'completed',
+      'results': results,
+      'errors': errors,
+    };
+  }
+
   /// Read-only Cloud -> Local expense pull. Never changes stock or ledgers.
   Future<Map<String, dynamic>> pullExpenses({int pageSize = 200}) async {
     final client = Supabase.instance.client;
