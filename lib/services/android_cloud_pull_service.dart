@@ -1128,6 +1128,306 @@ class AndroidCloudPullService {
     };
   }
 
+
+  /// Restores Cloud sales and their immutable line-item history.
+  /// It never changes batch quantities or replays stock movements.
+  Future<Map<String, dynamic>> pullSales({int pageSize = 100}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    final productRows = await db.query('products', columns: ['id','cloud_uuid']);
+    final batchRows = await db.query('batches', columns: ['id','cloud_uuid']);
+    final productIds = <String,int>{};
+    final batchIds = <String,int>{};
+    for (final r in productRows) {
+      final id = (r['cloud_uuid'] ?? '').toString();
+      if (id.isNotEmpty) productIds[id] = (r['id'] as num).toInt();
+    }
+    for (final r in batchRows) {
+      final id = (r['cloud_uuid'] ?? '').toString();
+      if (id.isNotEmpty) batchIds[id] = (r['id'] as num).toInt();
+    }
+
+    var received=0, inserted=0, unchanged=0, conflicts=0;
+    var offset=0;
+    while (true) {
+      final List<dynamic> rows = await client.from('sales')
+          .select('id,created_at,total,receipt_number,profit,sync_state')
+          .eq('pharmacy_id', pharmacyId).order('created_at').order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String,dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final receipt = (remote['receipt_number'] ?? '').toString().trim();
+        final total = (remote['total'] as num?)?.toDouble();
+        final profit = (remote['profit'] as num?)?.toDouble();
+        final createdAt = (remote['created_at'] ?? '').toString();
+        if (cloudId.isEmpty || receipt.isEmpty || total == null || total < 0 ||
+            profit == null || createdAt.isEmpty ||
+            (remote['sync_state'] ?? 'confirmed') != 'confirmed') {
+          conflicts++; continue;
+        }
+        final List<dynamic> lineRows = await client.from('sale_items')
+            .select('id,sale_id,product_id,batch_id,qty,unit_price,unit_cost')
+            .eq('pharmacy_id', pharmacyId).eq('sale_id', cloudId).order('id');
+        if (lineRows.isEmpty) { conflicts++; continue; }
+        final lines = <Map<String,Object?>>[];
+        var computedTotal=0.0, computedProfit=0.0;
+        var valid=true;
+        for (final lineValue in lineRows) {
+          final line=Map<String,dynamic>.from(lineValue as Map);
+          final itemId=(line['id'] ?? '').toString();
+          final productId=productIds[(line['product_id'] ?? '').toString()];
+          final batchUuid=(line['batch_id'] ?? '').toString();
+          final batchId=batchUuid.isEmpty ? null : batchIds[batchUuid];
+          final qty=(line['qty'] as num?)?.toDouble();
+          final price=(line['unit_price'] as num?)?.toDouble();
+          final cost=(line['unit_cost'] as num?)?.toDouble();
+          if(itemId.isEmpty || productId==null || qty==null || qty<=0 ||
+              price==null || price<0 || cost==null || cost<0 ||
+              (batchUuid.isNotEmpty && batchId==null)) { valid=false; break; }
+          lines.add({'cloud_uuid':itemId,'sale_id':null,'product_id':productId,
+            'batch_id':batchId,'qty':qty,'unit_price':price,'unit_cost':cost});
+          computedTotal += qty*price;
+          computedProfit += qty*(price-cost);
+        }
+        if(!valid || (computedTotal-total).abs()>0.02 ||
+            (computedProfit-profit).abs()>0.02) { conflicts++; continue; }
+
+        await db.transaction((txn) async {
+          final found=await txn.query('sales',where:'cloud_uuid=?',
+              whereArgs:[cloudId],limit:1);
+          final local=found.isEmpty ? null : found.first;
+          final receiptMatch=await txn.query('sales',where:'receipt_number=?',
+              whereArgs:[receipt],limit:1);
+          if(local!=null && (local['sync_status'] ?? 'local')!='synced') {
+            await _recordConflict(txn,'sales',cloudId,local,remote,
+                'Local Sale သည် Sync မပြီးသေးသောကြောင့် Cloud မှတ်တမ်းကို မအစားထိုးပါ');
+            conflicts++; return;
+          }
+          if(local==null && receiptMatch.isNotEmpty) {
+            await _recordConflict(txn,'sales',cloudId,receiptMatch.first,remote,
+                'Receipt Number တူညီသော Local Sale ရှိနေသည်');
+            conflicts++; return;
+          }
+          int saleId;
+          if(local==null) {
+            saleId=await txn.insert('sales',{
+              'cloud_uuid':cloudId,'created_at':createdAt,'total':total,
+              'receipt_number':receipt,'profit':profit,'sync_status':'synced',
+              'sync_updated_at':createdAt,
+            });
+            inserted++;
+          } else {
+            saleId=(local['id'] as num).toInt();
+            final same=(local['created_at'] ?? '').toString()==createdAt &&
+                ((local['total'] as num?)?.toDouble() ?? -1-total).abs()<0.02 &&
+                (local['receipt_number'] ?? '').toString()==receipt &&
+                ((local['profit'] as num?)?.toDouble() ?? -1-profit).abs()<0.02;
+            if(!same) {
+              await _recordConflict(txn,'sales',cloudId,local,remote,
+                  'Cloud/Local Sale Header အချက်အလက် မတူညီပါ');
+              conflicts++; return;
+            }
+            unchanged++;
+          }
+          for(final line in lines) {
+            final itemUuid=line['cloud_uuid'] as String;
+            final existing=await txn.query('sale_items',where:'cloud_uuid=?',
+                whereArgs:[itemUuid],limit:1);
+            final itemValues=<String,Object?>{...line,'sale_id':saleId,
+              'sync_status':'synced','sync_updated_at':createdAt};
+            if(existing.isEmpty) {
+              await txn.insert('sale_items',itemValues);
+            } else {
+              final old=existing.first;
+              final same=(old['sale_id'] as num).toInt()==saleId &&
+                (old['product_id'] as num).toInt()==line['product_id'] &&
+                ((old['qty'] as num).toDouble()-(line['qty'] as num).toDouble()).abs()<0.000001 &&
+                ((old['unit_price'] as num).toDouble()-(line['unit_price'] as num).toDouble()).abs()<0.01 &&
+                ((old['unit_cost'] as num).toDouble()-(line['unit_cost'] as num).toDouble()).abs()<0.01;
+              if(!same) {
+                await _recordConflict(txn,'sale_items',itemUuid,old,
+                  Map<String,dynamic>.from(line),
+                  'Cloud/Local Sale Item အချက်အလက် မတူညီပါ');
+                conflicts++;
+              }
+            }
+          }
+        });
+      }
+      if(rows.length<pageSize) break;
+      offset+=pageSize;
+    }
+    return {'status':'completed','received':received,'inserted':inserted,
+      'unchanged':unchanged,'conflicts':conflicts};
+  }
+
+  /// Restores Cloud purchase vouchers and lines as history only.
+  /// Batches are restored separately; this method never adds stock quantity.
+  Future<Map<String, dynamic>> pullPurchases({int pageSize = 100}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String,String>{};
+    for(final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId=state['pharmacy_id'] ?? '';
+    final deviceId=state['device_uuid'] ?? '';
+    if(pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device=await client.from('devices').select('id')
+      .eq('id',deviceId).eq('pharmacy_id',pharmacyId)
+      .eq('user_id',user.id).maybeSingle();
+    if(device==null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    final productRows=await db.query('products',columns:['id','cloud_uuid']);
+    final batchRows=await db.query('batches',columns:['id','cloud_uuid']);
+    final supplierRows=await db.query('suppliers',columns:['cloud_uuid','name']);
+    final productIds=<String,int>{}, batchIds=<String,int>{};
+    final supplierNames=<String,String>{};
+    for(final r in productRows) {
+      final id=(r['cloud_uuid'] ?? '').toString();
+      if(id.isNotEmpty) productIds[id]=(r['id'] as num).toInt();
+    }
+    for(final r in batchRows) {
+      final id=(r['cloud_uuid'] ?? '').toString();
+      if(id.isNotEmpty) batchIds[id]=(r['id'] as num).toInt();
+    }
+    for(final r in supplierRows) {
+      final id=(r['cloud_uuid'] ?? '').toString();
+      if(id.isNotEmpty) supplierNames[id]=(r['name'] ?? '').toString();
+    }
+
+    var received=0, inserted=0, unchanged=0, conflicts=0;
+    var offset=0;
+    while(true) {
+      final List<dynamic> rows=await client.from('purchase_headers')
+        .select('id,supplier_id,supplier_name_snapshot,created_at,total,deleted_at,version')
+        .eq('pharmacy_id',pharmacyId).order('created_at').order('id')
+        .range(offset,offset+pageSize-1);
+      for(final value in rows) {
+        received++;
+        final remote=Map<String,dynamic>.from(value as Map);
+        final cloudId=(remote['id'] ?? '').toString();
+        final supplierId=(remote['supplier_id'] ?? '').toString();
+        final supplierName=supplierId.isEmpty
+          ? (remote['supplier_name_snapshot'] ?? '').toString()
+          : (supplierNames[supplierId] ?? '');
+        final total=(remote['total'] as num?)?.toDouble();
+        final createdAt=(remote['created_at'] ?? '').toString();
+        if(cloudId.isEmpty || total==null || total<0 || createdAt.isEmpty ||
+            (supplierId.isNotEmpty && supplierName.isEmpty)) {
+          conflicts++; continue;
+        }
+        final List<dynamic> lineRows=await client.from('purchase_items')
+          .select('id,purchase_id,product_id,batch_id,qty,cost')
+          .eq('pharmacy_id',pharmacyId).eq('purchase_id',cloudId).order('id');
+        if(lineRows.isEmpty) { conflicts++; continue; }
+        final lines=<Map<String,Object?>>[];
+        var computedTotal=0.0, valid=true;
+        for(final lineValue in lineRows) {
+          final line=Map<String,dynamic>.from(lineValue as Map);
+          final itemUuid=(line['id'] ?? '').toString();
+          final productId=productIds[(line['product_id'] ?? '').toString()];
+          final batchUuid=(line['batch_id'] ?? '').toString();
+          final batchId=batchUuid.isEmpty ? null : batchIds[batchUuid];
+          final qty=(line['qty'] as num?)?.toDouble();
+          final cost=(line['cost'] as num?)?.toDouble();
+          if(itemUuid.isEmpty || productId==null || qty==null || qty<=0 ||
+              cost==null || cost<0 || (batchUuid.isNotEmpty && batchId==null)) {
+            valid=false; break;
+          }
+          lines.add({'cloud_uuid':itemUuid,'product_id':productId,
+            'batch_id':batchId,'qty':qty,'cost':cost});
+          computedTotal+=qty*cost;
+        }
+        if(!valid || (computedTotal-total).abs()>0.02) { conflicts++; continue; }
+
+        await db.transaction((txn) async {
+          final found=await txn.query('purchase_headers',where:'cloud_uuid=?',
+            whereArgs:[cloudId],limit:1);
+          final local=found.isEmpty ? null : found.first;
+          if(local!=null && (local['sync_status'] ?? 'local')!='synced') {
+            await _recordConflict(txn,'purchase_headers',cloudId,local,remote,
+              'Local Purchase သည် Sync မပြီးသေးသောကြောင့် Cloud မှတ်တမ်းကို မအစားထိုးပါ');
+            conflicts++; return;
+          }
+          int purchaseId;
+          if(local==null) {
+            purchaseId=await txn.insert('purchase_headers',{
+              'cloud_uuid':cloudId,'supplier':supplierName,'created_at':createdAt,
+              'total':total,'sync_status':'synced',
+              'sync_version':(remote['version'] as num?)?.toInt() ?? 1,
+              'sync_updated_at':createdAt,'deleted_at':remote['deleted_at']?.toString(),
+            });
+            inserted++;
+          } else {
+            purchaseId=(local['id'] as num).toInt();
+            final same=(local['supplier'] ?? '').toString()==supplierName &&
+              (local['created_at'] ?? '').toString()==createdAt &&
+              ((local['total'] as num?)?.toDouble() ?? -1-total).abs()<0.02;
+            if(!same) {
+              await _recordConflict(txn,'purchase_headers',cloudId,local,remote,
+                'Cloud/Local Purchase Header အချက်အလက် မတူညီပါ');
+              conflicts++; return;
+            }
+            unchanged++;
+          }
+          for(final line in lines) {
+            final itemUuid=line['cloud_uuid'] as String;
+            final existing=await txn.query('purchase_items',where:'cloud_uuid=?',
+              whereArgs:[itemUuid],limit:1);
+            final values=<String,Object?>{...line,'purchase_id':purchaseId,
+              'sync_status':'synced','sync_updated_at':createdAt};
+            if(existing.isEmpty) {
+              await txn.insert('purchase_items',values);
+            } else {
+              final old=existing.first;
+              final same=(old['purchase_id'] as num).toInt()==purchaseId &&
+                (old['product_id'] as num).toInt()==line['product_id'] &&
+                ((old['qty'] as num).toDouble()-(line['qty'] as num).toDouble()).abs()<0.000001 &&
+                ((old['cost'] as num).toDouble()-(line['cost'] as num).toDouble()).abs()<0.01;
+              if(!same) {
+                await _recordConflict(txn,'purchase_items',itemUuid,old,
+                  Map<String,dynamic>.from(line),
+                  'Cloud/Local Purchase Item အချက်အလက် မတူညီပါ');
+                conflicts++;
+              }
+            }
+          }
+        });
+      }
+      if(rows.length<pageSize) break;
+      offset+=pageSize;
+    }
+    return {'status':'completed','received':received,'inserted':inserted,
+      'unchanged':unchanged,'conflicts':conflicts};
+  }
+
   Future<void> _recordConflict(
     Transaction txn,
     String table,
