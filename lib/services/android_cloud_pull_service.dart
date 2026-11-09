@@ -461,6 +461,125 @@ class AndroidCloudPullService {
       'inserted': inserted, 'updated': updated, 'conflicts': conflicts};
   }
 
+
+  /// Idempotently restores Cloud stock batches to this device.
+  /// Local pending rows and source-key collisions are preserved as conflicts.
+  Future<Map<String, dynamic>> pullStockBatches({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{};
+    for (final row in stateRows) {
+      state[row['key'].toString()] = (row['value'] ?? '').toString();
+    }
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    final products = await db.query('products', columns: ['id', 'cloud_uuid']);
+    final suppliers = await db.query('suppliers', columns: ['cloud_uuid', 'name']);
+    final productIds = <String, int>{};
+    final supplierNames = <String, String>{};
+    for (final row in products) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isNotEmpty && row['id'] is num) productIds[uuid] = (row['id'] as num).toInt();
+    }
+    for (final row in suppliers) {
+      final uuid = (row['cloud_uuid'] ?? '').toString();
+      if (uuid.isNotEmpty) supplierNames[uuid] = (row['name'] ?? '').toString();
+    }
+
+    var received = 0, inserted = 0, updated = 0, unchanged = 0, conflicts = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('batches')
+          .select('id,product_id,supplier_id,supplier_name_snapshot,source_key,qty,buying_cost,selling_price,expiry_date,created_at,updated_at,deleted_at,version')
+          .eq('pharmacy_id', pharmacyId).order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String, dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final productCloudId = (remote['product_id'] ?? '').toString();
+        final supplierCloudId = (remote['supplier_id'] ?? '').toString();
+        final productId = productIds[productCloudId];
+        final qty = (remote['qty'] as num?)?.toDouble();
+        final cost = (remote['buying_cost'] as num?)?.toDouble();
+        final price = (remote['selling_price'] as num?)?.toDouble();
+        final sourceKey = (remote['source_key'] ?? '').toString().trim();
+        if (cloudId.isEmpty || productId == null || qty == null || qty < 0 ||
+            (cost != null && cost < 0) || (price != null && price < 0) ||
+            (supplierCloudId.isNotEmpty && !supplierNames.containsKey(supplierCloudId))) {
+          conflicts++;
+          continue;
+        }
+        final expiry = remote['expiry_date']?.toString();
+        final createdAt = remote['created_at']?.toString();
+        final updatedAt = remote['updated_at']?.toString();
+        await db.transaction((txn) async {
+          final found = await txn.query('batches',
+              where: 'cloud_uuid = ?', whereArgs: [cloudId], limit: 1);
+          final local = found.isEmpty ? null : found.first;
+          final sourceMatches = sourceKey.isEmpty ? <Map<String, Object?>>[] :
+              await txn.query('batches', where: 'source_key = ?',
+                  whereArgs: [sourceKey], limit: 1);
+          if (local == null && sourceMatches.isNotEmpty) {
+            conflicts++;
+            return;
+          }
+          if (local != null && (local['sync_status'] ?? 'local') != 'synced') {
+            conflicts++;
+            return;
+          }
+          final supplierName = supplierCloudId.isEmpty
+              ? (remote['supplier_name_snapshot'] ?? '').toString()
+              : supplierNames[supplierCloudId]!;
+          final values = <String, Object?>{
+            'product_id': productId, 'buying_cost': cost,
+            'selling_price': price, 'qty': qty, 'expiry_date': expiry,
+            'supplier': supplierName, 'source_key': sourceKey.isEmpty ? null : sourceKey,
+            'cloud_uuid': cloudId,
+            'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
+            'sync_status': 'synced', 'sync_updated_at': updatedAt,
+            'deleted_at': remote['deleted_at']?.toString(),
+            'created_at': createdAt,
+          };
+          if (local == null) {
+            await txn.insert('batches', values, conflictAlgorithm: ConflictAlgorithm.abort);
+            inserted++;
+          } else {
+            final same = (local['product_id'] as num?)?.toInt() == productId &&
+                ((local['qty'] as num?)?.toDouble() == qty) &&
+                ((local['buying_cost'] as num?)?.toDouble() == cost) &&
+                ((local['selling_price'] as num?)?.toDouble() == price) &&
+                ((local['expiry_date'] ?? '').toString() == (expiry ?? '')) &&
+                ((local['supplier'] ?? '').toString() == supplierName) &&
+                ((local['deleted_at'] ?? '').toString() == (values['deleted_at'] ?? '').toString();
+            if (same) {
+              unchanged++;
+            } else {
+              await txn.update('batches', values, where: 'id = ?', whereArgs: [local['id']]);
+              updated++;
+            }
+          }
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return {'status': 'completed', 'received': received, 'inserted': inserted,
+      'updated': updated, 'unchanged': unchanged, 'conflicts': conflicts};
+  }
+
   /// Read-only batch dependency audit. Compares Cloud FK values against
   /// Cloud parent IDs and local cloud_uuid values; never changes local data.
   Future<Map<String, dynamic>> previewBatchPull({int pageSize = 200}) async {
