@@ -239,7 +239,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             : outboxErrorDetails.map((e) {
                 var detail = (e['last_error'] ?? '').toString().trim();
                 detail = detail.replaceAll(
-                  RegExp(r'(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'),
+                  RegExp(r'bearer\s+[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
                   'Bearer [REDACTED]',
                 );
                 if (detail.length > 1200) {
