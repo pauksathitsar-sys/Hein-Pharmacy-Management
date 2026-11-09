@@ -153,25 +153,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
 
 
 
-  Future<void> _pullBatchesNow() async {
-    if (pullingBatches) return;
-    setState(() => pullingBatches = true);
-    try {
-      final result = await AndroidCloudPullService.instance.pullStockBatches();
-      if (!mounted) return;
-      setState(() => batchPullResult = result);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Cloud Batch ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ ပြင် ${result['updated']} ခု၊ မပြောင်း ${result['unchanged']} ခု၊ Conflict ${result['conflicts']} ခု'),
-      ));
-      await _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Stock ပြန်ယူမအောင်မြင်ပါ: $e')));
-    } finally {
-      if (mounted) setState(() => pullingBatches = false);
-    }
-  }
-
   Future<void> _pullExpensesNow() async {
     if (pullingExpenses) return;
     setState(() => pullingExpenses = true);
