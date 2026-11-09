@@ -26,28 +26,117 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
 
   Future<void> _checkAccount() async {
     try {
+      // Read the last successfully authenticated pharmacy identity locally
+      // before making any network request. This lets an already-registered
+      // device open its local database while offline.
+      final db = await DatabaseHelper.instance.database;
+      final cachedRows = await db.query(
+        'sync_state',
+        columns: ['key', 'value'],
+        where: 'key IN (?, ?, ?, ?)',
+        whereArgs: [
+          'pharmacy_id',
+          'cloud_enabled',
+          'cloud_user_id',
+          'pharmacy_name',
+        ],
+      );
+      final cached = <String, String>{
+        for (final row in cachedRows)
+          row['key'].toString(): (row['value'] ?? '').toString(),
+      };
+
       final user = Supabase.instance.client.auth.currentUser;
+      final cachedUserId = cached['cloud_user_id'] ?? '';
+      final cachedPharmacyId = cached['pharmacy_id'] ?? '';
+      final hasCachedIdentity = cached['cloud_enabled'] == 'true' &&
+          cachedUserId.isNotEmpty &&
+          cachedPharmacyId.isNotEmpty &&
+          (user == null || user.id == cachedUserId);
+
+      if (hasCachedIdentity) {
+        if (mounted) {
+          setState(() {
+            pharmacyName = (cached['pharmacy_name'] ?? '').trim().isEmpty
+                ? 'Hein ဆေးဆိုင်'
+                : cached['pharmacy_name'];
+            loading = false;
+            error = null;
+          });
+        }
+
+        // Refresh membership in the background when an auth session is
+        // available. A temporary network failure must not block local use.
+        if (user != null) {
+          _refreshCloudMembership(user.id);
+        }
+        return;
+      }
+
       if (user == null) {
         if (mounted) setState(() => loading = false);
         return;
       }
+
+      // First-time setup or a different signed-in account still requires
+      // an online membership check.
+      await _refreshCloudMembership(user.id);
+    } catch (e) {
+      if (mounted && pharmacyName == null) {
+        setState(() {
+          error = 'Local/Cloud account စစ်ဆေးမရပါ။\n$e';
+          loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _refreshCloudMembership(String userId) async {
+    try {
       final rows = await Supabase.instance.client
           .from('pharmacy_members')
           .select('pharmacy_id, role, pharmacies(name)')
-          .eq('user_id', user.id)
+          .eq('user_id', userId)
           .eq('active', true)
           .limit(1);
-      if (rows.isNotEmpty) {
-        final row = Map<String, dynamic>.from(rows.first);
-        final pharmacy = row['pharmacies'];
-        final name = pharmacy is Map ? pharmacy['name']?.toString() : null;
-        await _saveCloudIdentity(row['pharmacy_id'].toString());
-        if (mounted) setState(() { pharmacyName = name ?? 'Hein ဆေးဆိုင်'; loading = false; });
-      } else if (mounted) {
-        setState(() => loading = false);
+
+      if (rows.isEmpty) {
+        await _clearCloudIdentity();
+        if (mounted) {
+          setState(() {
+            pharmacyName = null;
+            loading = false;
+          });
+        }
+        return;
+      }
+
+      final row = Map<String, dynamic>.from(rows.first);
+      final pharmacy = row['pharmacies'];
+      final name = pharmacy is Map
+          ? (pharmacy['name']?.toString() ?? 'Hein ဆေးဆိုင်')
+          : 'Hein ဆေးဆိုင်';
+      await _saveCloudIdentity(
+        row['pharmacy_id'].toString(),
+        userId: userId,
+        name: name,
+      );
+      if (mounted) {
+        setState(() {
+          pharmacyName = name;
+          loading = false;
+          error = null;
+        });
       }
     } catch (e) {
-      if (mounted) setState(() { error = 'Cloud account စစ်ဆေးမရပါ။ Supabase migration များ မတင်ရသေးခြင်း ဖြစ်နိုင်သည်။\n$e'; loading = false; });
+      // If a cached identity already opened the app, keep it available.
+      // Only show an error when no trusted local identity exists yet.
+      if (mounted && pharmacyName == null) {
+        setState(() {
+          error = 'Cloud account စစ်ဆေးမရပါ။ Internet ချိတ်ဆက်ပြီး ထပ်ကြိုးစားပါ။\n$e';
+          loading = false;
+        });
+      }
     }
   }
 
@@ -65,13 +154,40 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
     return id;
   }
 
-  Future<void> _saveCloudIdentity(String pharmacyId) async {
+  Future<void> _saveCloudIdentity(
+    String pharmacyId, {
+    required String userId,
+    required String name,
+  }) async {
     final db = await DatabaseHelper.instance.database;
     final now = DateTime.now().toUtc().toIso8601String();
-    for (final entry in {'pharmacy_id': pharmacyId, 'cloud_enabled': 'true'}.entries) {
-      await db.insert('sync_state', {'key': entry.key, 'value': entry.value, 'updated_at': now},
-          conflictAlgorithm: ConflictAlgorithm.replace);
+    final values = {
+      'pharmacy_id': pharmacyId,
+      'cloud_enabled': 'true',
+      'cloud_user_id': userId,
+      'pharmacy_name': name,
+    };
+    for (final entry in values.entries) {
+      await db.insert(
+        'sync_state',
+        {'key': entry.key, 'value': entry.value, 'updated_at': now},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
     }
+  }
+
+  Future<void> _clearCloudIdentity() async {
+    final db = await DatabaseHelper.instance.database;
+    await db.delete(
+      'sync_state',
+      where: 'key IN (?, ?, ?, ?)',
+      whereArgs: [
+        'pharmacy_id',
+        'cloud_enabled',
+        'cloud_user_id',
+        'pharmacy_name',
+      ],
+    );
   }
 
   Future<void> _createPharmacy(String name) async {
@@ -85,7 +201,11 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
       'p_device_label': kIsWeb ? 'Hein Pharmacy Web' : 'Hein Pharmacy Android',
       'p_platform': platform,
     });
-    await _saveCloudIdentity(result.toString());
+    await _saveCloudIdentity(
+      result.toString(),
+      userId: user.id,
+      name: name.trim(),
+    );
     if (mounted) setState(() { pharmacyName = name.trim(); error = null; });
   }
 
@@ -100,15 +220,22 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
         await _checkAccount();
       },
       onCreatePharmacy: _createPharmacy,
+      onSignOut: _clearCloudIdentity,
     );
   }
 }
 
 class _AccountScreen extends StatefulWidget {
-  const _AccountScreen({required this.error, required this.onAuthenticated, required this.onCreatePharmacy});
+  const _AccountScreen({
+    required this.error,
+    required this.onAuthenticated,
+    required this.onCreatePharmacy,
+    required this.onSignOut,
+  });
   final String? error;
   final Future<void> Function() onAuthenticated;
   final Future<void> Function(String) onCreatePharmacy;
+  final Future<void> Function() onSignOut;
 
   @override
   State<_AccountScreen> createState() => _AccountScreenState();
@@ -160,7 +287,7 @@ class _AccountScreenState extends State<_AccountScreen> {
     try {
       await widget.onCreatePharmacy(pharmacy.text);
     } catch (e) {
-      setState(() => message = 'ဆေးဆိုင်ဖန်တီးမရပါ။ Supabase SQL migration များကို အရင်တင်ရန် လိုနိုင်သည်။\n$e');
+      setState(() => message = 'ဆေးဆိုင်ဖန်တီးမရပါ။ Supabase SQL migration များကို အရင်တင်ရန် လိုနိုင်သည်.\n$e');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -214,6 +341,7 @@ class _AccountScreenState extends State<_AccountScreen> {
                     child: Text(busy ? 'ဖန်တီးနေသည်...' : 'ဆေးဆိုင်နှင့် Device မှတ်ပုံတင်မည်')),
                 TextButton(onPressed: busy ? null : () async {
                   await Supabase.instance.client.auth.signOut();
+                  await widget.onSignOut();
                   if (mounted) setState(() { message = null; needsPharmacy = false; });
                 }, child: const Text('အကောင့်ထွက်ရန်')),
               ],
