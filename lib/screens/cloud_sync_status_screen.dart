@@ -16,6 +16,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
   bool pulling = false;
+  bool pullingBatches = false;
+  Map<String, dynamic> batchPullResult = {};
   bool pullingExpenses = false;
   Map<String, dynamic> expensePullResult = {};
   bool pullingMovements = false;
@@ -131,6 +133,26 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       }
     } finally {
       if (mounted) setState(() => pulling = false);
+    }
+  }
+
+
+  Future<void> _pullBatchesNow() async {
+    if (pullingBatches) return;
+    setState(() => pullingBatches = true);
+    try {
+      final result = await AndroidCloudPullService.instance.pullStockBatches();
+      if (!mounted) return;
+      setState(() => batchPullResult = result);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Cloud Batch ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ ပြင် ${result['updated']} ခု၊ မပြောင်း ${result['unchanged']} ခု၊ Conflict ${result['conflicts']} ခု'),
+      ));
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Stock ပြန်ယူမအောင်မြင်ပါ: $e')));
+    } finally {
+      if (mounted) setState(() => pullingBatches = false);
     }
   }
 
@@ -417,9 +439,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             const Text('Cloud မှ Data ပြန်ယူခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
-              'ယခုအဆင့်တွင် Supplier နှင့် ဆေးအမျိုးအစားစာရင်းများကိုသာ Cloud မှ ဖတ်ယူပါမည်။ '
+              'Supplier၊ ဆေးအမျိုးအစားနှင့် Stock Batch များကို Cloud မှ Local သို့ ပြန်ယူပါမည်။ '
               'Local မှာ မတင်ရသေးသော ပြင်ဆင်ချက်များကို မအစားထိုးဘဲ Conflict အဖြစ် မှတ်တမ်းတင်ပါမည်။ '
-              'Stock Batch၊ အရောင်း/အဝယ်နှင့် လက်ကျန်ပမာဏများကို မပြောင်းလဲပါ။',
+              'Stock Batch ကို Cloud UUID ဖြင့် ချိတ်ဆက်ပြီး ထပ်မံ Pull လုပ်လည်း Qty ထပ်မတိုးစေပါ။',
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -429,6 +451,29 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                   : const Icon(Icons.download),
               label: Text(pulling ? 'Cloud မှယူနေသည်...' : 'Cloud မှ Data ပြန်ယူရန်'),
             ),
+          ],
+        ))),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Cloud Stock Batch ပြန်ယူခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Cloud ထဲရှိ Batch၊ လက်ကျန် Qty၊ ဝယ်ဈေး၊ ရောင်းဈေး၊ Expiry Date နှင့် Supplier ကို Local သို့ ပြန်ယူပါမည်။ Cloud ကို မပြောင်းပါ။ ထပ်မံ Pull လုပ်လျှင် Qty ထပ်မပေါင်းပါ။'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: pullingBatches || loading ? null : _pullBatchesNow,
+              icon: pullingBatches ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.inventory_2_outlined),
+              label: Text(pullingBatches ? 'Stock ပြန်ယူနေသည်...' : 'Cloud Stock ပြန်ယူရန်'),
+            ),
+            if (batchPullResult.isNotEmpty) ...[
+              const Divider(),
+              _line('Cloud မှဖတ်ယူ', '${batchPullResult['received'] ?? 0}'),
+              _line('အသစ်ထည့်', '${batchPullResult['inserted'] ?? 0}'),
+              _line('ပြင်ဆင်', '${batchPullResult['updated'] ?? 0}'),
+              _line('မပြောင်းလဲ', '${batchPullResult['unchanged'] ?? 0}'),
+              _line('Conflict', '${batchPullResult['conflicts'] ?? 0}'),
+            ],
           ],
         ))),
         const SizedBox(height: 12),
