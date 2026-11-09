@@ -191,49 +191,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
-  Future<void> _previewBatches() async {
-    if (batchPreviewing) return;
-    setState(() => batchPreviewing = true);
-    try {
-      final result = await AndroidCloudPullService.instance.previewBatchPull();
-      if (!mounted) return;
-      setState(() => batchPreview = result);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cloud Batch စစ်ဆေးမှု ပြီးပါပြီ။ Local Stock ကို မပြောင်းလဲထားပါ။')),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Batch စစ်ဆေးမှု မအောင်မြင်ပါ: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => batchPreviewing = false);
-    }
-  }
-
-  Future<void> _previewIdentityMatches() async {
-    if (identityPreviewing) return;
-    setState(() => identityPreviewing = true);
-    try {
-      final result = await AndroidCloudPullService.instance
-          .previewCatalogueIdentityMatches();
-      if (!mounted) return;
-      setState(() => identityPreview = result);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Product/Supplier အမည်တိုက်စစ်မှု ပြီးပါပြီ။ Local Data မပြောင်းလဲထားပါ။')),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('အမည်တိုက်စစ်မှု မအောင်မြင်ပါ: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => identityPreviewing = false);
-    }
-  }
-
   Future<void> _runAllDiagnostics() async {
     if (runningDiagnostics) return;
     setState(() => runningDiagnostics = true);
