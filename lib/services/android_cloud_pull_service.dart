@@ -190,6 +190,8 @@ class AndroidCloudPullService {
       return {'status': 'busy', 'results': results, 'errors': errors};
     }
     await run('batches', () => pullStockBatches());
+    await run('sales', () => pullSales());
+    await run('purchases', () => pullPurchases());
     await run('expenses', () => pullExpenses());
     await run('movements', () => pullStockMovements());
     await run('adjustments', () => pullStockAdjustments());
