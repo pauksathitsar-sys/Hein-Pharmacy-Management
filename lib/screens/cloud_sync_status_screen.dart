@@ -16,14 +16,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
   bool pulling = false;
-  bool pullingBatches = false;
-  Map<String, dynamic> batchPullResult = {};
-  bool pullingExpenses = false;
-  Map<String, dynamic> expensePullResult = {};
-  bool pullingMovements = false;
-  Map<String, dynamic> movementPullResult = {};
-  bool pullingAdjustments = false;
-  Map<String, dynamic> adjustmentPullResult = {};
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   Map<String, dynamic> batchPreview = {};
@@ -152,63 +144,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
-
-  Future<void> _pullExpensesNow() async {
-    if (pullingExpenses) return;
-    setState(() => pullingExpenses = true);
-    try {
-      final result = await AndroidCloudPullService.instance.pullExpenses();
-      if (!mounted) return;
-      setState(() => expensePullResult = result);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Expense Cloud မှ ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ ပြင် ${result['updated']} ခု၊ Conflict ${result['conflicts']} ခု'),
-      ));
-      await _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Expense ပြန်ယူမအောင်မြင်ပါ: $e')));
-    } finally {
-      if (mounted) setState(() => pullingExpenses = false);
-    }
-  }
-
-  Future<void> _pullMovementsNow() async {
-    if (pullingMovements) return;
-    setState(() => pullingMovements = true);
-    try {
-      final result = await AndroidCloudPullService.instance.pullStockMovements();
-      if (!mounted) return;
-      setState(() => movementPullResult = result);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Stock Movement ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ ပြင် ${result['updated']} ခု၊ Conflict ${result['conflicts']} ခု။ လက်ကျန် Qty မပြောင်းပါ။'),
-      ));
-      await _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Stock Movement ပြန်ယူမအောင်မြင်ပါ: $e')));
-    } finally {
-      if (mounted) setState(() => pullingMovements = false);
-    }
-  }
-
-  Future<void> _pullAdjustmentsNow() async {
-    if (pullingAdjustments) return;
-    setState(() => pullingAdjustments = true);
-    try {
-      final result = await AndroidCloudPullService.instance.pullStockAdjustments();
-      if (!mounted) return;
-      setState(() => adjustmentPullResult = result);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Stock Adjustment ${result['received']} ခုဖတ်ယူ၊ အသစ် ${result['inserted']} ခု၊ မပြောင်းလဲ ${result['unchanged']} ခု၊ Conflict ${result['conflicts']} ခု။ Stock Qty မပြောင်းပါ။'),
-      ));
-      await _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Stock Adjustment ပြန်ယူမအောင်မြင်ပါ: $e')));
-    } finally {
-      if (mounted) setState(() => pullingAdjustments = false);
-    }
-  }
 
   Future<void> _runAllDiagnostics() async {
     if (runningDiagnostics) return;
