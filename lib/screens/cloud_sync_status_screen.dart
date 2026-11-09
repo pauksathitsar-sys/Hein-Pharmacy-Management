@@ -273,6 +273,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         "SELECT COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND last_error IS NOT NULL AND TRIM(last_error) <> ''");
       final stuckAtLimit = await count(
         "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND attempts >= 5");
+      final identity = await AndroidCloudPullService.instance.previewCatalogueIdentityMatches();
+      final batch = await AndroidCloudPullService.instance.previewBatchPull();
       final fk = await db.rawQuery('PRAGMA foreign_key_check');
       final cloudOk = status['reachable'] == true;
       final issueCount = counts.entries
@@ -300,6 +302,24 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         ...outboxByOperation.map((e) => '  ${e['operation']}: ${e['total']}'),
         'Attempts အလိုက် (မပြီးသေးသော Queue):',
         ...outboxAttempts.map((e) => '  ${e['attempt_group']} ကြိမ်: ${e['total']}'),
+        '',
+        '--- Cloud Catalogue / Batch Read-only စစ်ဆေးမှု ---',
+        'Cloud ဆေးစာရင်း: ${identity['cloud_products'] ?? 'မရရှိ'}',
+        'ဆေးအမည်/Barcode ကိုက်ညီ: ${identity['product_name_matches'] ?? 'မရရှိ'}',
+        'ဆေးအမည် မရှင်းလင်း/ထပ်နေ: ${identity['product_ambiguous'] ?? 'မရရှိ'}',
+        'Local ဆေး မတွေ့: ${identity['product_unmatched'] ?? 'မရရှိ'}',
+        'Cloud Supplier: ${identity['cloud_suppliers'] ?? 'မရရှိ'}',
+        'Supplier အမည် ကိုက်ညီ: ${identity['supplier_name_matches'] ?? 'မရရှိ'}',
+        'Supplier မရှင်းလင်း/ထပ်နေ: ${identity['supplier_ambiguous'] ?? 'မရရှိ'}',
+        'Local Supplier မတွေ့: ${identity['supplier_unmatched'] ?? 'မရရှိ'}',
+        'Cloud Batch: ${batch['cloud_batches'] ?? 'မရရှိ'}',
+        'Product ချိတ်ဆက်မှု မတွေ့သော Batch: ${batch['missing_products'] ?? 'မရရှိ'}',
+        'Supplier ချိတ်ဆက်မှု မတွေ့သော Batch: ${batch['missing_suppliers'] ?? 'မရရှိ'}',
+        'Batch Qty မတူမှု: ${batch['batch_qty_mismatch'] ?? 'မရရှိ'}',
+        'Batch ဝယ်ရင်းဈေး မတူမှု: ${batch['batch_buying_cost_mismatch'] ?? 'မရရှိ'}',
+        'Batch ရောင်းဈေး မတူမှု: ${batch['batch_selling_price_mismatch'] ?? 'မရရှိ'}',
+        'Batch Expiry မတူမှု: ${batch['batch_expiry_mismatch'] ?? 'မရရှိ'}',
+
 
         '',
         'မှတ်ချက်: ဤစစ်ဆေးမှုသည် Local Database ကိုသာ ဖတ်ရှုသည်။ Data မပြင်၊ မဖျက်၊ Cloud သို့ Upload မလုပ်ပါ။ Cloud ဆက်သွယ်မှုအောင်မြင်ခြင်းသည် Sync ပြီးကြောင်း အာမမခံပါ။',
@@ -495,188 +515,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           ],
         ))),
         const SizedBox(height: 12),
-        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Product / Supplier အမည်တိုက်စစ်မှု (Read-only)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            const Text('Cloud UUID နဲ့ Local UUID မတူသော်လည်း Barcode သို့မဟုတ် အမည်တူညီမှုရှိမရှိကို စစ်ဆေးပါမည်။ အမည်တူရုံဖြင့် UUID မချိတ်ပါ၊ Local Data နှင့် Stock ကိုလည်း မပြောင်းလဲပါ။'),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: identityPreviewing || loading ? null : _previewIdentityMatches,
-              icon: identityPreviewing
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.manage_search),
-              label: Text(identityPreviewing ? 'တိုက်စစ်နေသည်...' : 'အမည် / Barcode တိုက်စစ်ရန်'),
-            ),
-            if (identityPreview.isNotEmpty) ...[
-              const Divider(),
-              _line('Cloud ဆေးစာရင်း', '${identityPreview['cloud_products'] ?? 0}'),
-              _line('ဆေးအမည်/Barcode တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['product_name_matches'] ?? 0}'),
-              _line('ဆေးအမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['product_ambiguous'] ?? 0}'),
-              _line('Local ဆေး မတွေ့', '${identityPreview['product_unmatched'] ?? 0}'),
-              _line('UUID ချိတ်ပြီးသား ဆေး', '${identityPreview['product_already_linked'] ?? 0}'),
-              _line('Local Synced ဆေး (ပြန်လည်စစ်ရန်)', '${identityPreview['product_local_synced'] ?? 0}'),
-              _line('Local Pending/အခြားအခြေအနေ ဆေး', '${identityPreview['product_local_pending'] ?? 0}'),
-              const Divider(),
-              _line('Cloud Supplier စုစုပေါင်း', '${identityPreview['cloud_suppliers'] ?? 0}'),
-              _line('Supplier အမည် တစ်ခုတည်း ကိုက်ညီ', '${identityPreview['supplier_name_matches'] ?? 0}'),
-              _line('Supplier အမည် မရှင်းလင်း/ထပ်နေ', '${identityPreview['supplier_ambiguous'] ?? 0}'),
-              _line('Local Supplier မတွေ့', '${identityPreview['supplier_unmatched'] ?? 0}'),
-              _line('UUID ချိတ်ပြီးသား Supplier', '${identityPreview['supplier_already_linked'] ?? 0}'),
-              _line('Local Synced Supplier (ပြန်လည်စစ်ရန်)', '${identityPreview['supplier_local_synced'] ?? 0}'),
-              _line('Local Pending/အခြားအခြေအနေ Supplier', '${identityPreview['supplier_local_pending'] ?? 0}'),
-              if ((identityPreview['product_candidates'] as List?)?.isNotEmpty == true) ...[
-                const Divider(),
-                const Text('ဆေးအမည်/Barcode ကိုက်ညီသော နမူနာ (အများဆုံး 100 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
-                ...((identityPreview['product_candidates'] as List).cast<Map<String, dynamic>>().map((item) => ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: Text('${item['cloud_name']}'),
-                  subtitle: Text('${item['match_method']} ကိုက်ညီ • Local #${item['local_id']} • ${item['local_sync_status']}'),
-                  children: [
-                    ListTile(dense: true, title: const Text('Cloud UUID'), subtitle: SelectableText('${item['cloud_id']}')),
-                    ListTile(dense: true, title: const Text('Local ID / အမည်'), subtitle: Text('#${item['local_id']} • ${item['local_name']}')),
-                  ],
-                ))),
-              ],
-              if ((identityPreview['supplier_candidates'] as List?)?.isNotEmpty == true) ...[
-                const Divider(),
-                const Text('Supplier အမည်ကိုက်ညီသော နမူနာ (အများဆုံး 100 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
-                ...((identityPreview['supplier_candidates'] as List).cast<Map<String, dynamic>>().map((item) => ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: Text('${item['cloud_name']}'),
-                  subtitle: Text('Local #${item['local_id']} • ${item['local_name']} • ${item['local_sync_status']}'),
-                  children: [
-                    ListTile(dense: true, title: const Text('Cloud UUID'), subtitle: SelectableText('${item['cloud_id']}')),
-                  ],
-                ))),
-              ],
-            ],
-          ],
-        ))),
-        const SizedBox(height: 12),
-        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Cloud Stock Batch စစ်ဆေးမှု', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            const Text(
-              'Cloud ထဲရှိ Batch များကို Local ဆေးစာရင်းနှင့် Supplier UUID များဖြင့်သာ တိုက်စစ်ပါမည်။ '
-              'ယခုအဆင့်တွင် Batch အသစ်ထည့်ခြင်း၊ လက်ကျန်ပမာဏပြင်ခြင်း သို့မဟုတ် Stock Movement ပြုလုပ်ခြင်း မရှိပါ။',
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: batchPreviewing || loading ? null : _previewBatches,
-              icon: batchPreviewing
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.fact_check_outlined),
-              label: Text(batchPreviewing ? 'စစ်ဆေးနေသည်...' : 'Cloud Batch ကို စစ်ဆေးရန်'),
-            ),
-            if (batchPreview.isNotEmpty) ...[
-              const Divider(),
-              _line('Cloud Batch စုစုပေါင်း', '${batchPreview['cloud_batches'] ?? 0}'),
-              _line('Product UUID ကိုက်ညီ', '${batchPreview['mapped_products'] ?? 0}', good: true),
-              _line('Product မတွေ့', '${batchPreview['missing_products'] ?? 0}'),
-              _line('Supplier မတွေ့', '${batchPreview['missing_suppliers'] ?? 0}'),
-              _line('Cloud Batch Product FK မှန်ကန်', '${batchPreview['cloud_product_fk_valid'] ?? 0}'),
-              _line('Cloud Batch Product FK မတွေ့', '${batchPreview['cloud_product_fk_orphan'] ?? 0}'),
-              _line('Local Supplier UUID ကိုက်ညီ', '${batchPreview['mapped_suppliers'] ?? 0}'),
-              _line('Cloud Batch Supplier FK မှန်ကန်', '${batchPreview['cloud_supplier_fk_valid'] ?? 0}'),
-              _line('Cloud Batch Supplier FK မတွေ့', '${batchPreview['cloud_supplier_fk_orphan'] ?? 0}'),
-              _line('Local တွင် ရှိပြီးသား', '${batchPreview['already_present'] ?? 0}'),
-              _line('Product ချိတ်ဆက်မှုအရ စစ်ဆေးနိုင်', '${batchPreview['eligible_preview'] ?? 0}'),
-              _line('Local Batch စုစုပေါင်း', '${batchPreview['local_batch_count'] ?? 0}'),
-              _line('Local Stock Qty စုစုပေါင်း', (batchPreview['local_batch_qty'] as num? ?? 0).toStringAsFixed(3)),
-              _line('Cloud UUID မချိတ်ရသေးသော Local Batch', '${batchPreview['local_unlinked_batches'] ?? 0}'),
-              _line('Sync Status မရှိသော Local Batch', '${batchPreview['local_null_sync_status_batches'] ?? 0}'),
-              _line('Pending/Failed အခြေအနေရှိသော Local Batch', '${batchPreview['local_explicit_unsynced_batches'] ?? 0}'),
-              _line('Cloud Batch UUID တူညီသော Local Batch', '${batchPreview['cloud_batch_uuid_matched'] ?? 0}'),
-              _line('Source Key ဖြင့် တစ်ခုတည်း ကိုက်ညီ', '${batchPreview['batch_comparable_by_source_key'] ?? 0}'),
-              _line('Source Key ထပ်နေ၍ မဆုံးဖြတ်နိုင်', '${batchPreview['batch_ambiguous_source_key'] ?? 0}'),
-              const Divider(),
-              const Text('Local / Cloud Batch ကွာခြားချက်', style: TextStyle(fontWeight: FontWeight.bold)),
-              _line('Qty မတူသော Batch', '${batchPreview['batch_qty_mismatch'] ?? 0}'),
-              _line('ဝယ်ရင်းဈေး မတူသော Batch', '${batchPreview['batch_buying_cost_mismatch'] ?? 0}'),
-              _line('ရောင်းဈေး မတူသော Batch', '${batchPreview['batch_selling_price_mismatch'] ?? 0}'),
-              _line('Expiry Date မတူသော Batch', '${batchPreview['batch_expiry_mismatch'] ?? 0}'),
-              _line('Product ချိတ်ဆက်မှု မတူသော Batch', '${batchPreview['batch_product_mismatch'] ?? 0}'),
-              _line('Supplier မတူသော Batch', '${batchPreview['batch_supplier_mismatch'] ?? 0}'),
-              if ((batchPreview['batch_mismatch_samples'] as List?)?.isNotEmpty == true) ...[
-                const Divider(),
-                const Text('ကွာခြားချက် နမူနာ (အများဆုံး 50 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
-                ...((batchPreview['batch_mismatch_samples'] as List)
-                    .cast<Map<String, String>>()
-                    .map((item) => ListTile(
-                      dense: true,
-                      title: Text('Cloud Batch: ${item['cloud_batch_id']}'),
-                      subtitle: Text('Local #${item['local_batch_id']} • ${item['fields']}'),
-                    ))),
-              ],
-              _line('Source Key တူညီသော Batch', '${batchPreview['source_key_matched'] ?? 0}'),
-              _line('လုံခြုံစွာ Import ပြင်ဆင်နိုင်သော Batch', '${batchPreview['safe_import_preview'] ?? 0}'),
-              _line('မထည့်သင့်သေးသော Batch', '${batchPreview['skipped_deleted_or_unlinked'] ?? 0}'),
-              _line('Source Key တိုက်မိနိုင်သော Batch', '${batchPreview['source_key_collisions'] ?? 0}'),
-              _line('Cloud မှ ဖျက်ထားသော Batch', '${batchPreview['cloud_deleted_batches'] ?? 0}'),
-              _line('Qty သုညဖြစ်သော Batch', '${batchPreview['cloud_zero_qty_batches'] ?? 0}'),
-              const Divider(),
-              const Text('Stock Import မလုပ်မီ စုစုပေါင်းတန်ဖိုး စစ်ဆေးချက်', style: TextStyle(fontWeight: FontWeight.bold)),
-              _line('အသုံးပြုနိုင်သော Active Batch', '${batchPreview['active_batches'] ?? 0}'),
-              _line('စုစုပေါင်း Stock Qty', (batchPreview['total_qty'] as num? ?? 0).toStringAsFixed(3)),
-              _line('စုစုပေါင်း ဝယ်ရင်းတန်ဖိုး', (batchPreview['total_buying_value'] as num? ?? 0).toStringAsFixed(2)),
-              _line('စုစုပေါင်း ရောင်းဈေးတန်ဖိုး', (batchPreview['total_selling_value'] as num? ?? 0).toStringAsFixed(2)),
-              _line('Expiry Date မရှိသော Batch', '${batchPreview['missing_expiry_date'] ?? 0}'),
-              _line('ဝယ်ရင်းဈေး မရှိသော Batch', '${batchPreview['missing_buying_cost'] ?? 0}'),
-              _line('ရောင်းဈေး မရှိသော Batch', '${batchPreview['missing_selling_price'] ?? 0}'),
-              if ((batchPreview['missing_product_samples'] as List?)?.isNotEmpty == true) ...[
-                const Divider(),
-                const Text('Product FK မချိတ်ဆက်သော နမူနာ (အများဆုံး 10 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
-                ...((batchPreview['missing_product_samples'] as List).cast<Map<String, dynamic>>().map((item) => ListTile(
-                  dense: true,
-                  title: Text('Batch ${item['batch_id']}'),
-                  subtitle: SelectableText('Product UUID: ${item['product_id']} • Cloud Product ရှိ/မရှိ: ${item['cloud_parent_exists']}'),
-                ))),
-              ],
-              if ((batchPreview['missing_supplier_samples'] as List?)?.isNotEmpty == true) ...[
-                const Divider(),
-                const Text('Supplier FK မချိတ်ဆက်သော နမူနာ (အများဆုံး 10 ခု)', style: TextStyle(fontWeight: FontWeight.bold)),
-                ...((batchPreview['missing_supplier_samples'] as List).cast<Map<String, dynamic>>().map((item) => ListTile(
-                  dense: true,
-                  title: Text('Batch ${item['batch_id']} • ${item['supplier_name']}'),
-                  subtitle: SelectableText('Supplier UUID: ${item['supplier_id']} • Cloud Supplier ရှိ/မရှိ: ${item['cloud_parent_exists']}'),
-                ))),
-              ],
-              const SizedBox(height: 8),
-              if ((batchPreview['missing_products'] ?? 0) > 0 ||
-                  (batchPreview['missing_suppliers'] ?? 0) > 0 ||
-                  (batchPreview['local_unsynced_batches'] ?? 0) > 0)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.orange.shade300),
-                  ),
-                  child: const Text(
-                    'Batch Import ကို ယခုမလုပ်သင့်သေးပါ။ Product/Supplier UUID များကို Cloud Catalogue Pull ဖြင့် အရင်ချိတ်ဆက်စစ်ဆေးပြီး Local မှ Sync မလုပ်ရသေးသော Batch များကိုလည်း မပျောက်စေရန် စစ်ဆေးရပါမည်။ ဤအဆင့်တွင် Stock ကို မပြောင်းလဲပါ။',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Text(
-                    'အခြေခံ UUID ချိတ်ဆက်မှုများ ကိုက်ညီနေပါသည်။ Batch Import မလုပ်မီ နောက်ဆုံး Data/Stock စစ်ဆေးမှု လိုအပ်နေသေးသည်။',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-            ],
-          ],
-        ))),
-        const SizedBox(height: 12),
+
+
         const Text('Sync Queue', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
           _line('Queue စုစုပေါင်း', '${status['outbox'] ?? 0}'),
