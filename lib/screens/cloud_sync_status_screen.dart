@@ -238,6 +238,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             ? ['မူရင်း Error မှတ်တမ်း မရှိပါ။ Sync လုပ်ပြီးနောက် ပြန်စစ်ပါ။']
             : outboxErrorDetails.map((e) {
                 var detail = (e['last_error'] ?? '').toString().trim();
+                // Redact bearer tokens without relying on unsupported inline regex flags.
                 detail = detail.replaceAll(
                   RegExp(r'bearer\s+[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
                   'Bearer [REDACTED]',
