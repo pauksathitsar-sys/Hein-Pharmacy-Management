@@ -228,6 +228,23 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         "SELECT CASE WHEN attempts >= 5 THEN '5 နှင့်အထက်' ELSE CAST(attempts AS TEXT) END AS attempt_group, COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') GROUP BY attempt_group ORDER BY attempt_group");
       final outboxErrors = await db.rawQuery(
         "SELECT COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND last_error IS NOT NULL AND TRIM(last_error) <> ''");
+      final errorClasses = await db.rawQuery("""
+        SELECT entity_type, status,
+          CASE
+            WHEN lower(last_error) LIKE '%foreign key%' OR lower(last_error) LIKE '%23503%' THEN 'FOREIGN_KEY'
+            WHEN lower(last_error) LIKE '%duplicate%' OR lower(last_error) LIKE '%23505%' OR lower(last_error) LIKE '%unique constraint%' THEN 'DUPLICATE'
+            WHEN lower(last_error) LIKE '%401%' OR lower(last_error) LIKE '%403%' OR lower(last_error) LIKE '%auth%' OR lower(last_error) LIKE '%permission%' THEN 'AUTH_OR_PERMISSION'
+            WHEN lower(last_error) LIKE '%timeout%' OR lower(last_error) LIKE '%socket%' OR lower(last_error) LIKE '%network%' OR lower(last_error) LIKE '%connection%' THEN 'NETWORK_OR_TIMEOUT'
+            WHEN lower(last_error) LIKE '%invalid%' OR lower(last_error) LIKE '%not null%' OR lower(last_error) LIKE '%22023%' THEN 'INVALID_DATA'
+            ELSE 'OTHER'
+          END AS error_class,
+          COUNT(*) AS total
+        FROM sync_outbox
+        WHERE status IN ('pending','failed','in_progress')
+          AND last_error IS NOT NULL AND TRIM(last_error) <> ''
+        GROUP BY entity_type, status, error_class
+        ORDER BY entity_type, status, error_class
+      """);
       final stuckAtLimit = await count(
         "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND attempts >= 5");
       final identity = await AndroidCloudPullService.instance.previewCatalogueIdentityMatches();
@@ -250,6 +267,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         '',
         '--- Sync Queue အသေးစိတ် ---',
         'Error မှတ်တမ်းပါသော Queue: $outboxErrors',
+        'Error အမျိုးအစားအလိုက် (မူရင်း Error စာသား/ကိုယ်ရေးဒေတာ မဖော်ပြ):',
+        ...errorClasses.map((e) => '  ${e['entity_type']} / ${e['status']} / ${e['error_class']}: ${e['total']}'),
         'ကြိုးစားမှု ၅ ကြိမ်နှင့်အထက်ရှိ Queue: $stuckAtLimit',
         'Status အလိုက်:',
         ...outboxByStatus.map((e) => '  ${e['status']}: ${e['total']}'),
