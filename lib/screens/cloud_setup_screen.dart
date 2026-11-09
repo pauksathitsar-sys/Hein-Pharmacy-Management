@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -68,7 +70,7 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
         // Refresh membership in the background when an auth session is
         // available. A temporary network failure must not block local use.
         if (user != null) {
-          _refreshCloudMembership(user.id);
+          unawaited(_refreshCloudMembership(user.id));
         }
         return;
       }
