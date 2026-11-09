@@ -27,44 +27,51 @@ class AndroidOutboxSyncService {
     if (headers.isEmpty) throw StateError('Local Sale မတွေ့ပါ');
     final sale = headers.first;
     final rows = await db.rawQuery('''
-      WITH item_rows AS (
-        SELECT si.*,
-          ROW_NUMBER() OVER (PARTITION BY si.batch_id ORDER BY si.id) AS rn
-        FROM sale_items si WHERE si.sale_id = ?
-      ),
-      movement_rows AS (
-        SELECT sm.*,
-          ROW_NUMBER() OVER (PARTITION BY sm.batch_id ORDER BY sm.id) AS rn
-        FROM stock_movements sm
-        WHERE sm.kind = 'sale_out'
-          AND sm.created_at = (SELECT created_at FROM sales WHERE id = ?)
-          AND sm.batch_id IN (SELECT batch_id FROM sale_items WHERE sale_id = ?)
-      )
       SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
-        b.qty AS remaining_qty, sm.cloud_uuid AS movement_uuid,
-        sm.created_at AS movement_created_at
-      FROM item_rows si
+        b.qty AS remaining_qty
+      FROM sale_items si
       JOIN products p ON p.id = si.product_id
       JOIN batches b ON b.id = si.batch_id
-      LEFT JOIN movement_rows sm
-        ON sm.batch_id = si.batch_id AND sm.rn = si.rn
-      ORDER BY si.id
-    ''', [sale['id'], sale['id'], sale['id']]);
+      WHERE si.sale_id = ? ORDER BY si.id
+    ''', [sale['id']]);
     if (rows.isEmpty) throw StateError('Sale Item မရှိပါ');
+    // Avoid SQLite window functions so this also works with older Android
+    // system SQLite versions. Sale and movement rows share the sale timestamp.
+    final movementRows = await db.rawQuery('''
+      SELECT sm.batch_id, sm.cloud_uuid, sm.created_at
+      FROM stock_movements sm
+      WHERE sm.kind = 'sale_out'
+        AND sm.created_at = ?
+        AND sm.batch_id IN (SELECT batch_id FROM sale_items WHERE sale_id = ?)
+      ORDER BY sm.batch_id, sm.id
+    ''', [sale['created_at'], sale['id']]);
+    final movementsByBatch = <int, List<Map<String, Object?>>>{};
+    for (final movement in movementRows) {
+      final batchId = (movement['batch_id'] as num).toInt();
+      movementsByBatch.putIfAbsent(batchId, () => <Map<String, Object?>>[])
+          .add(Map<String, Object?>.from(movement));
+    }
+    final movementIndexes = <int, int>{};
     final items = <Map<String, dynamic>>[];
     final related = <Map<String, String>>[];
     for (final row in rows) {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
       final itemUuid = (row['cloud_uuid'] ?? '').toString();
-      final movementUuid = (row['movement_uuid'] ?? '').toString();
+      final batchLocalId = (row['batch_id'] as num).toInt();
+      final candidates = movementsByBatch[batchLocalId] ?? const [];
+      final movementIndex = movementIndexes[batchLocalId] ?? 0;
+      final movement = movementIndex < candidates.length
+          ? candidates[movementIndex] : null;
+      movementIndexes[batchLocalId] = movementIndex + 1;
+      final movementUuid = (movement?['cloud_uuid'] ?? '').toString();
       if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
           movementUuid.isEmpty || row['remaining_qty'] == null) {
         throw StateError('Sale Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် လက်ကျန် မပြည့်စုံပါ');
       }
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
-        'movement_created_at': row['movement_created_at'],
+        'movement_created_at': movement?['created_at'],
         'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'unit_price': row['unit_price'],
         'unit_cost': row['unit_cost'], 'remaining_qty': row['remaining_qty'],
