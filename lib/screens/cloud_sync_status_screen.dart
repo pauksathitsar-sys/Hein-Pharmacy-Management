@@ -261,6 +261,18 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         'မချိတ်ဆက်မိသော အရောင်းလိုင်း': await count('SELECT COUNT(*) FROM sale_items i LEFT JOIN sales h ON h.id=i.sale_id LEFT JOIN products p ON p.id=i.product_id WHERE h.id IS NULL OR p.id IS NULL'),
         'မချိတ်ဆက်မိသော အဝယ်လိုင်း': await count('SELECT COUNT(*) FROM purchase_items i LEFT JOIN purchase_headers h ON h.id=i.purchase_id LEFT JOIN products p ON p.id=i.product_id WHERE h.id IS NULL OR p.id IS NULL'),
       };
+      final outboxByStatus = await db.rawQuery(
+        'SELECT status, COUNT(*) AS total FROM sync_outbox GROUP BY status ORDER BY status');
+      final outboxByEntity = await db.rawQuery(
+        'SELECT entity_type, status, COUNT(*) AS total FROM sync_outbox GROUP BY entity_type, status ORDER BY entity_type, status');
+      final outboxByOperation = await db.rawQuery(
+        'SELECT operation, COUNT(*) AS total FROM sync_outbox GROUP BY operation ORDER BY operation');
+      final outboxAttempts = await db.rawQuery(
+        "SELECT CASE WHEN attempts >= 5 THEN '5 နှင့်အထက်' ELSE CAST(attempts AS TEXT) END AS attempt_group, COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') GROUP BY attempt_group ORDER BY attempt_group");
+      final outboxErrors = await db.rawQuery(
+        "SELECT COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND last_error IS NOT NULL AND TRIM(last_error) <> ''");
+      final stuckAtLimit = await count(
+        "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND attempts >= 5");
       final fk = await db.rawQuery('PRAGMA foreign_key_check');
       final cloudOk = status['reachable'] == true;
       final issueCount = counts.entries
@@ -276,6 +288,19 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         '',
         '--- မှတ်တမ်းအရေအတွက် ---',
         ...counts.entries.map((e) => '${e.key}: ${e.value}'),
+        '',
+        '--- Sync Queue အသေးစိတ် ---',
+        'Error မှတ်တမ်းပါသော Queue: $outboxErrors',
+        'ကြိုးစားမှု ၅ ကြိမ်နှင့်အထက်ရှိ Queue: $stuckAtLimit',
+        'Status အလိုက်:',
+        ...outboxByStatus.map((e) => '  ${e['status']}: ${e['total']}'),
+        'Data အမျိုးအစား / Status အလိုက်:',
+        ...outboxByEntity.map((e) => '  ${e['entity_type']} / ${e['status']}: ${e['total']}'),
+        'Operation အလိုက်:',
+        ...outboxByOperation.map((e) => '  ${e['operation']}: ${e['total']}'),
+        'Attempts အလိုက် (မပြီးသေးသော Queue):',
+        ...outboxAttempts.map((e) => '  ${e['attempt_group']} ကြိမ်: ${e['total']}'),
+
         '',
         'မှတ်ချက်: ဤစစ်ဆေးမှုသည် Local Database ကိုသာ ဖတ်ရှုသည်။ Data မပြင်၊ မဖျက်၊ Cloud သို့ Upload မလုပ်ပါ။ Cloud ဆက်သွယ်မှုအောင်မြင်ခြင်းသည် Sync ပြီးကြောင်း အာမမခံပါ။',
       ];
