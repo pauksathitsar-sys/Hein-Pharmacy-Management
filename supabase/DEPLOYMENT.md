@@ -30,12 +30,22 @@ query, and run it. Wait for success before proceeding to the next file.
 4. `202611080001_owner_onboarding.sql`
 5. `202611090001_tenant_fk_integrity.sql`
 
+The transaction RPC migration below is a separate final step. Apply it only after
+the app update containing the matching transaction payload has been built and
+installed on the test device.
+
+6. `202611120001_stock_safe_transaction_rpcs.sql`
+
+This final migration installs the atomic Sale/Purchase RPCs, removes the old
+one-movement-per-transaction uniqueness rule, and uses the stable local stock
+movement UUIDs. It does not upload or rewrite existing transaction records.
+
 Do not skip or reorder files. If any query reports an error, stop there and keep
 the full error text; do not continue with later migrations.
 
 ## Verify the required schema
 
-After all five migrations succeed, run:
+After the first five schema migrations succeed, run:
 
 ```sql
 select
@@ -54,9 +64,34 @@ cache:
 notify pgrst, 'reload schema';
 ```
 
+## Verify transaction RPCs
+
+After migration 6 succeeds, run this read-only check:
+
+```sql
+select
+  p.proname as function_name,
+  pg_get_function_identity_arguments(p.oid) as arguments
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname in ('record_pharmacy_sale', 'record_pharmacy_purchase')
+order by p.proname;
+```
+
+Both functions should appear with the arguments
+`p_operation_id uuid, p_pharmacy_id uuid, p_device_id uuid, p_sale jsonb, p_items jsonb`
+and
+`p_operation_id uuid, p_pharmacy_id uuid, p_device_id uuid, p_purchase jsonb, p_items jsonb`.
+Then refresh PostgREST's schema cache:
+
+```sql
+notify pgrst, 'reload schema';
+```
+
 ## After migration
 
-Return to Hein Pharmacy's Cloud Setup screen and retry the account check. This only
-checks membership. It does not transfer local SQLite records. Data synchronization
-must be implemented and separately tested before any local business data is sent
-to the cloud.
+Install the matching updated app build before retrying the failed Sale/Purchase
+outbox rows. First test with a backup and a controlled test transaction. Do not
+manually delete, reset, or replay the existing failed/pending rows until the
+diagnostic confirms the new RPC signatures and the local movement UUIDs are present.
