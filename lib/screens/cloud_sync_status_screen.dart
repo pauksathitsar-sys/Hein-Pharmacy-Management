@@ -182,6 +182,16 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         "SELECT CASE WHEN attempts >= 5 THEN '5 နှင့်အထက်' ELSE CAST(attempts AS TEXT) END AS attempt_group, COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') GROUP BY attempt_group ORDER BY attempt_group");
       final outboxErrors = await db.rawQuery(
         "SELECT COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND last_error IS NOT NULL AND TRIM(last_error) <> ''");
+      // Include the actual dispatcher/RPC exception, but never queued transaction payloads.
+      final outboxErrorDetails = await db.rawQuery("""
+        SELECT entity_type, status, attempts, last_error, created_at
+        FROM sync_outbox
+        WHERE status IN ('pending','failed','conflict','in_progress')
+          AND last_error IS NOT NULL AND TRIM(last_error) <> ''
+        ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'conflict' THEN 1 ELSE 2 END,
+          created_at DESC, id DESC
+        LIMIT 20
+      """);
       final errorClasses = await db.rawQuery("""
         SELECT entity_type, status,
           CASE
@@ -223,6 +233,21 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         'Error မှတ်တမ်းပါသော Queue: $outboxErrors',
         'Error အမျိုးအစားအလိုက် (မူရင်း Error စာသား/ကိုယ်ရေးဒေတာ မဖော်ပြ):',
         ...errorClasses.map((e) => '  ${e['entity_type']} / ${e['status']} / ${e['error_class']}: ${e['total']}'),
+        '--- မူရင်း Error အသေးစိတ် (နောက်ဆုံး ၂၀ ခု၊ Queue Payload မပါ) ---',
+        ...(outboxErrorDetails.isEmpty
+            ? ['မူရင်း Error မှတ်တမ်း မရှိပါ။ Sync လုပ်ပြီးနောက် ပြန်စစ်ပါ။']
+            : outboxErrorDetails.map((e) {
+                var detail = (e['last_error'] ?? '').toString().trim();
+                detail = detail.replaceAll(
+                  RegExp(r'(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*'),
+                  'Bearer [REDACTED]',
+                );
+                if (detail.length > 1200) {
+                  detail = '${detail.substring(0, 1200)}… [ဖြတ်တောက်ထားသည်]';
+                }
+                return '  ${e['entity_type']} / ${e['status']} / ကြိုးစားမှု ${e['attempts']} ကြိမ်\\n'
+                    '  Error: $detail';
+              })),
         'ကြိုးစားမှု ၅ ကြိမ်နှင့်အထက်ရှိ Queue: $stuckAtLimit',
         'Status အလိုက်:',
         ...outboxByStatus.map((e) => '  ${e['status']}: ${e['total']}'),
@@ -402,9 +427,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             const Text('Android Outbox Sync', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
-              'ယခုအဆင့်တွင် Supplier နှင့် ဆေးအမျိုးအစားစာရင်းများကိုသာ ပို့ပါမည်။ '
-              'Sale၊ Purchase၊ Batch လက်ကျန်နှင့် Stock Movement များကို '
-              'Atomic RPC ချိတ်ဆက်မှု မပြီးမချင်း မပို့ဘဲ Queue ထဲတွင် ထားပါမည်။',
+              'Supplier၊ ဆေးစာရင်းနှင့် Expense များကို တိုက်ရိုက် Sync လုပ်ပြီး '
+              'Sale/Purchase/Stock လုပ်ငန်းများကို Atomic RPC ဖြင့် ပို့ပါမည်။ '
+              'မအောင်မြင်ပါက မူရင်း Error အကြောင်းအရာကို စမ်းသပ်မှုရလဒ်တွင် ဖော်ပြပါမည်။',
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
