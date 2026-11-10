@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [release-ready-full-app]
   push:
-    branches: [android, cloud-sync, full-cloud-sync-phase1, release-ready-full-app]
+    branches: [android, cloud-sync, full-cloud-sync-phase1, release-ready-full-app, fix/android-apk-stable-signing]
 concurrency:
   # Serialize APK builds so the first generated signing key is cached only once.
   group: hein-pharmacy-android-apk-stable-signing
@@ -71,6 +71,7 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           flutter build apk --debug \
+            --build-number="${{ github.run_number }}" \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
       - uses: actions/upload-artifact@v4
