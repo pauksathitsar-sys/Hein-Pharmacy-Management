@@ -43,7 +43,7 @@ jobs:
           from pathlib import Path
           p = Path("android/app/build.gradle.kts")
           s = p.read_text()
-          marker = "android {\\n"
+          marker = "android {\n"
           block = """android {
             signingConfigs {
               getByName("debug") {
@@ -63,7 +63,7 @@ jobs:
           from pathlib import Path
           p = Path("android/app/build.gradle")
           s = p.read_text()
-          marker = "android {\\n"
+          marker = "android {\n"
           block = """android {
             signingConfigs {
               debug {
