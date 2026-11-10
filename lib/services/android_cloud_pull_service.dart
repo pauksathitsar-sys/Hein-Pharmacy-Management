@@ -1131,6 +1131,51 @@ class AndroidCloudPullService {
   }
 
 
+  bool _sameTimestamp(Object? local, Object? remote) {
+    final left = (local ?? '').toString().trim();
+    final right = (remote ?? '').toString().trim();
+    if (left.isEmpty || right.isEmpty) return left == right;
+    final leftDate = DateTime.tryParse(left);
+    final rightDate = DateTime.tryParse(right);
+    if (leftDate != null && rightDate != null) {
+      return leftDate.isAtSameMomentAs(rightDate);
+    }
+    return left == right;
+  }
+
+  bool _sameNumber(Object? local, Object? remote, {double tolerance = 0.02}) {
+    final left = local is num ? local.toDouble() : double.tryParse((local ?? '').toString());
+    final right = remote is num ? remote.toDouble() : double.tryParse((remote ?? '').toString());
+    if (left == null || right == null) return left == right;
+    return (left - right).abs() < tolerance;
+  }
+
+  bool _sameText(Object? local, Object? remote) =>
+      (local ?? '').toString().trim() == (remote ?? '').toString().trim();
+
+  /// Keep conflict history, but close an old header conflict only after the
+  /// current synced local row has been proven equivalent to the Cloud row.
+  Future<void> _resolveMatchingHeaderConflicts(
+    Transaction txn, {
+    required List<String> entityTypes,
+    required String cloudId,
+    required String reason,
+  }) async {
+    if (entityTypes.isEmpty || cloudId.isEmpty) return;
+    final placeholders = List.filled(entityTypes.length, '?').join(',');
+    await txn.rawUpdate(
+      'UPDATE sync_conflicts SET resolved_at = ? '
+      'WHERE entity_uuid = ? AND resolved_at IS NULL '
+      'AND entity_type IN ($placeholders) AND reason = ?',
+      [
+        DateTime.now().toUtc().toIso8601String(),
+        cloudId,
+        ...entityTypes,
+        reason,
+      ],
+    );
+  }
+
   /// Restores Cloud sales and their immutable line-item history.
   /// It never changes batch quantities or replays stock movements.
   Future<Map<String, dynamic>> pullSales({int pageSize = 100}) async {
@@ -1240,15 +1285,22 @@ class AndroidCloudPullService {
             inserted++;
           } else {
             saleId=(local['id'] as num).toInt();
-            final same=(local['created_at'] ?? '').toString()==createdAt &&
-                ((local['total'] as num?)?.toDouble() ?? -1-total).abs()<0.02 &&
-                (local['receipt_number'] ?? '').toString()==receipt &&
-                ((local['profit'] as num?)?.toDouble() ?? -1-profit).abs()<0.02;
-            if(!same) {
-              await _recordConflict(txn,'sales',cloudId,local,remote,
+            final same = _sameTimestamp(local['created_at'], createdAt) &&
+                _sameNumber(local['total'], total) &&
+                _sameText(local['receipt_number'], receipt) &&
+                _sameNumber(local['profit'], profit);
+            if (!same) {
+              await _recordConflict(txn, 'sales', cloudId, local, remote,
                   'Cloud/Local Sale Header အချက်အလက် မတူညီပါ');
-              conflicts++; return;
+              conflicts++;
+              return;
             }
+            await _resolveMatchingHeaderConflicts(
+              txn,
+              entityTypes: const ['sales'],
+              cloudId: cloudId,
+              reason: 'Cloud/Local Sale Header အချက်အလက် မတူညီပါ',
+            );
             unchanged++;
           }
           for(final line in lines) {
@@ -1389,14 +1441,21 @@ class AndroidCloudPullService {
             inserted++;
           } else {
             purchaseId=(local['id'] as num).toInt();
-            final same=(local['supplier'] ?? '').toString()==supplierName &&
-              (local['created_at'] ?? '').toString()==createdAt &&
-              ((local['total'] as num?)?.toDouble() ?? -1-total).abs()<0.02;
-            if(!same) {
-              await _recordConflict(txn,'purchase_headers',cloudId,local,remote,
+            final same = _sameText(local['supplier'], supplierName) &&
+              _sameTimestamp(local['created_at'], createdAt) &&
+              _sameNumber(local['total'], total);
+            if (!same) {
+              await _recordConflict(txn, 'purchase_headers', cloudId, local, remote,
                 'Cloud/Local Purchase Header အချက်အလက် မတူညီပါ');
-              conflicts++; return;
+              conflicts++;
+              return;
             }
+            await _resolveMatchingHeaderConflicts(
+              txn,
+              entityTypes: const ['purchase_headers', 'purchase_header'],
+              cloudId: cloudId,
+              reason: 'Cloud/Local Purchase Header အချက်အလက် မတူညီပါ',
+            );
             unchanged++;
           }
           for(final line in lines) {
