@@ -15,6 +15,7 @@ class CloudSyncStatusScreen extends StatefulWidget {
 class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
+  bool fullSyncing = false;
   bool pulling = false;
   bool batchPreviewing = false;
   bool identityPreviewing = false;
@@ -144,6 +145,59 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
+
+  /// Runs supported Local -> Cloud dispatch first, then Cloud -> Local pull.
+  /// Unsupported outbox entities remain queued; this is not a destructive reset.
+  Future<void> _fullSyncNow() async {
+    if (fullSyncing || syncing || pulling) return;
+    setState(() => fullSyncing = true);
+    try {
+      final push = await AndroidOutboxSyncService.instance.syncPending(limit: 100);
+      if (!mounted) return;
+      if (push['status'] == 'busy') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Push Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
+        );
+        return;
+      }
+
+      final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
+      if (!mounted) return;
+      if (pull['status'] == 'busy') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Pull Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
+        );
+        return;
+      }
+
+      final results = Map<String, dynamic>.from(pull['results'] as Map? ?? {});
+      final errors = Map<String, dynamic>.from(pull['errors'] as Map? ?? {});
+      int sumField(String field) => results.values.fold<int>(0, (sum, value) {
+        final row = value is Map ? value : const <String, dynamic>{};
+        return sum + ((row[field] as num?)?.toInt() ?? 0);
+      });
+      final pulled = sumField('inserted') + sumField('updated');
+      final pullConflicts = sumField('conflicts');
+      final sent = (push['sent'] as num?)?.toInt() ?? 0;
+      final failed = (push['failed'] as num?)?.toInt() ?? 0;
+      final deferred = (push['deferred'] as num?)?.toInt() ?? 0;
+      final message = 'Cloud သို့ပို့ပြီး $sent ခု • Push အမှား $failed ခု • '
+          'မပံ့ပိုးသေး/စောင့်ဆိုင်း $deferred ခု • Cloud မှရရှိ $pulled ခု • '
+          'Pull Conflict $pullConflicts ခု • Pull Error ${errors.length} မျိုး';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), duration: const Duration(seconds: 10)),
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('နှစ်ဘက် Sync မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => fullSyncing = false);
+    }
+  }
 
   Future<void> _runAllDiagnostics() async {
     if (runningDiagnostics) return;
@@ -391,6 +445,25 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('Supplier', '${status['suppliers'] ?? 0}'),
         ])),
         const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('နှစ်ဘက် Sync စမ်းသပ်ရန် (Push → Pull)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text(
+              'အရင်ဆုံး Local မှ ပံ့ပိုးထားသော Queue များကို Cloud သို့ပို့ပြီး၊ ထို့နောက် Cloud မှ လက်ရှိပံ့ပိုးထားသော ဆေး၊ Supplier၊ Batch၊ အရောင်း၊ အဝယ်၊ အသုံးစရိတ်နှင့် Stock မှတ်တမ်းများကို ပြန်ယူပါမည်။ '
+              'မပံ့ပိုးသေးသော Queue များကို မဖျက်ဘဲ စောင့်ဆိုင်းအဖြစ်ထားပါမည်။ Conflict ဖြစ်ပါက အလိုအလျောက် အစားမထိုးပါ။',
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: fullSyncing || syncing || pulling || loading ? null : _fullSyncNow,
+              icon: fullSyncing
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.sync_alt),
+              label: Text(fullSyncing ? 'နှစ်ဘက် Sync လုပ်နေသည်...' : 'နှစ်ဘက် Sync စမ်းသပ်ရန်'),
+            ),
+          ],
+        ))),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
