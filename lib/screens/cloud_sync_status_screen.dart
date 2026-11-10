@@ -394,6 +394,61 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           color: good ? Colors.green.shade700 : null))),
   );
 
+  void _showConflictDetails(Map<String, Object?> row) {
+    final entity = (row['entity_type'] ?? 'Data').toString();
+    final uuid = (row['entity_uuid'] ?? '').toString();
+    final reason = (row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ').toString();
+    final createdAt = (row['created_at'] ?? '').toString();
+    final localPayload = (row['local_payload'] ?? '').toString();
+    final serverPayload = (row['server_payload'] ?? 'Cloud Data မရှိပါ').toString();
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('$entity Conflict အသေးစိတ်'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('အမျိုးအစား', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(entity),
+                const SizedBox(height: 8),
+                const Text('Record UUID', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(uuid.isEmpty ? '-' : uuid),
+                const SizedBox(height: 8),
+                const Text('ဖြစ်ရသည့်အကြောင်းရင်း', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(reason),
+                const SizedBox(height: 8),
+                const Text('ဖြစ်ပွားသည့်အချိန်', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(createdAt.isEmpty ? '-' : createdAt),
+                const Divider(height: 24),
+                const Text('Local Data', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(localPayload.isEmpty ? '-' : localPayload),
+                const Divider(height: 24),
+                const Text('Cloud Data', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(serverPayload),
+                const SizedBox(height: 8),
+                const Text(
+                  'ဤစာမျက်နှာသည် ကြည့်ရှုရန်သာဖြစ်ပြီး Data ကို ပြင်ဆင်ခြင်း/ဖျက်ခြင်း မလုပ်ပါ။',
+                  style: TextStyle(color: Colors.deepOrange, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('ပိတ်ရန်'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Cloud Sync အခြေအနေ'),
@@ -546,15 +601,18 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             if (conflictRows.isEmpty)
               const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Conflict မှတ်တမ်း မရှိသေးပါ။'))
             else
-              ...conflictRows.map((row) => ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text('${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''}',
-                  maxLines: 2, overflow: TextOverflow.ellipsis),
-                subtitle: Text('${row['reason'] ?? ''}'),
-                children: [
-                  Align(alignment: Alignment.centerLeft, child: SelectableText(
-                    'ရက်စွဲ: ${row['created_at'] ?? ''}\n\nLocal Data:\n${row['local_payload'] ?? ''}\n\nCloud Data:\n${row['server_payload'] ?? ''}',
-                  )),
+              ...conflictRows.map((row) => Card(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                child: ListTile(
+                  leading: const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
+                  title: Text('${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''}',
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('${row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ'}',
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                  trailing: const Icon(Icons.open_in_new),
+                  onTap: () => _showConflictDetails(row),
+                ),
+              )),
                 ],
               )),
           ],
