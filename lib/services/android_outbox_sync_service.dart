@@ -15,6 +15,16 @@ class AndroidOutboxSyncService {
   static final instance = AndroidOutboxSyncService._();
   bool _running = false;
 
+  // Local transaction timestamps are stored as device-local wall time.
+  // Convert them to an explicit UTC instant only at the Cloud boundary.
+  String? _toUtcIso8601(Object? value) {
+    final raw = (value ?? '').toString().trim();
+    if (raw.isEmpty) return null;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    return parsed.toUtc().toIso8601String();
+  }
+
   static const _directTables = <String>{'suppliers', 'products', 'expenses'};
 
 
@@ -71,7 +81,7 @@ class AndroidOutboxSyncService {
       }
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
-        'movement_created_at': movement?['created_at'],
+        'movement_created_at': _toUtcIso8601(movement?['created_at']),
         'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'unit_price': row['unit_price'],
         'unit_cost': row['unit_cost'], 'remaining_qty': row['remaining_qty'],
@@ -85,7 +95,7 @@ class AndroidOutboxSyncService {
       'p_device_id': deviceId,
       'p_sale': {
         'id': saleUuid, 'receipt_number': sale['receipt_number'],
-        'created_at': sale['created_at'], 'total': sale['total'],
+        'created_at': _toUtcIso8601(sale['created_at']), 'total': sale['total'],
         'profit': sale['profit'] ?? 0,
       },
       'p_items': items,
@@ -150,7 +160,7 @@ class AndroidOutboxSyncService {
       final itemSupplier = (row['batch_supplier'] ?? supplierName).toString().trim();
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
-        'movement_created_at': row['movement_created_at'],
+        'movement_created_at': _toUtcIso8601(row['movement_created_at']),
         'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'cost': row['cost'],
         'selling_price': row['selling_price'],
@@ -167,7 +177,7 @@ class AndroidOutboxSyncService {
       'p_operation_id': purchaseUuid, 'p_pharmacy_id': pharmacyId,
       'p_device_id': deviceId,
       'p_purchase': {
-        'id': purchaseUuid, 'created_at': purchase['created_at'],
+        'id': purchaseUuid, 'created_at': _toUtcIso8601(purchase['created_at']),
         'total': purchase['total'], 'supplier_id': supplierUuid,
         'supplier_name': supplierName,
       },
