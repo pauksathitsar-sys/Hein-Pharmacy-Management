@@ -613,8 +613,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                   onTap: () => _showConflictDetails(row),
                 ),
               )),
-                ],
-              )),
           ],
         ))),
         const SizedBox(height: 12),
