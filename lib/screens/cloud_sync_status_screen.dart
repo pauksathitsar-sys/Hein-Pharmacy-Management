@@ -88,7 +88,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         'batches': await count('batches'),
         'suppliers': await count('suppliers'),
         'outbox': await count('sync_outbox'),
-        'conflicts': await count('sync_conflicts'),
+        'conflicts': Sqflite.firstIntValue(await db.rawQuery(
+          'SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL')) ?? 0,
       };
       final preflight = await DatabaseHelper.instance.cloudSyncPreflight();
       final conflicts = await db.query('sync_conflicts',
@@ -597,18 +598,28 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('နောက်ဆုံး Conflict ${conflictRows.length} ခုကို ပြသထားသည်။ Conflict ကို အလိုအလျောက် မဖြေရှင်းပါ။'),
+            Text('မဖြေရှင်းရသေးသော Conflict ${status['conflicts'] ?? 0} ခု • နောက်ဆုံး Conflict History ${conflictRows.length} ခုကို ပြသထားသည်။ Data တူညီကြောင်း အတည်ပြုပြီးမှသာ အဟောင်းကို ဖြေရှင်းပြီးအဖြစ် သတ်မှတ်သည်။'),
             if (conflictRows.isEmpty)
               const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Conflict မှတ်တမ်း မရှိသေးပါ။'))
             else
               ...conflictRows.map((row) => Card(
                 margin: const EdgeInsets.symmetric(vertical: 4),
                 child: ListTile(
-                  leading: const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
-                  title: Text('${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''}',
+                  leading: Icon(
+                    row['resolved_at'] == null
+                        ? Icons.warning_amber_rounded
+                        : Icons.check_circle_outline,
+                    color: row['resolved_at'] == null
+                        ? Colors.deepOrange
+                        : Colors.green,
+                  ),
+                  title: Text(
+                    '${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''} • ${row['resolved_at'] == null ? 'မဖြေရှင်းရသေး' : 'ဖြေရှင်းပြီး'}',
                     maxLines: 2, overflow: TextOverflow.ellipsis),
-                  subtitle: Text('${row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ'}',
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                    '${row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ'}'
+                    '${row['resolved_at'] == null ? '' : '\\nဖြေရှင်းချိန်: ${row['resolved_at']}'}',
+                    maxLines: 3, overflow: TextOverflow.ellipsis),
                   trailing: const Icon(Icons.open_in_new),
                   onTap: () => _showConflictDetails(row),
                 ),
