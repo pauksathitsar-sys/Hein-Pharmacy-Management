@@ -1140,13 +1140,23 @@ class AndroidCloudPullService {
     if (leftDate != null && rightDate != null) {
       if (leftDate.isAtSameMomentAs(rightDate)) return true;
 
-      // Backward compatibility for transactions synced before the UTC-boundary
-      // fix: old clients sent timezone-naive Myanmar wall time to timestamptz,
-      // which PostgreSQL stored as the same clock digits in UTC. Match only
-      // that legacy +00:00 representation; do not ignore other time offsets.
-      final localHasZone = RegExp(r'(?:[zZ]|[+-]\\d{2}:?\\d{2})
+      // Legacy transactions were sent without a timezone. PostgreSQL
+      // interpreted their Myanmar wall-clock digits as UTC. Accept only
+      // that exact legacy representation; new writes are explicitly UTC.
+      final localTail = left.length > 10 ? left.substring(10) : '';
+      final localHasZone = left.contains('Z') ||
+          localTail.contains('+') || localTail.contains('-');
+      final remoteIsUtc = right.endsWith('Z') || right.endsWith('+00:00');
+      if (!localHasZone && remoteIsUtc) {
+        final remoteWallTime = right.endsWith('Z')
+            ? right.substring(0, right.length - 1)
+            : right.substring(0, right.length - 6);
+        if (left == remoteWallTime) return true;
+      }
+      return false;
+    }
+    return left == right;
   }
-
   bool _sameNumber(Object? local, Object? remote, {double tolerance = 0.02}) {
     final left = local is num ? local.toDouble() : double.tryParse((local ?? '').toString());
     final right = remote is num ? remote.toDouble() : double.tryParse((remote ?? '').toString());
