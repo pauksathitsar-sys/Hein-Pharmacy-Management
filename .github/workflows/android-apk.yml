@@ -6,8 +6,9 @@ on:
   push:
     branches: [android, cloud-sync, full-cloud-sync-phase1, release-ready-full-app]
 concurrency:
-  group: android-apk-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Serialize APK builds so the first generated signing key is cached only once.
+  group: hein-pharmacy-android-apk-stable-signing
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -19,11 +20,34 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Restore persistent Android debug signing key
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: hein-pharmacy-android-debug-keystore-v1
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - run: flutter create --platforms=android --project-name hein_pharmacy_management .
+      - name: Create persistent Android debug signing key when absent
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \\
+              -keystore "$HOME/.android/debug.keystore" \\
+              -storepass android \\
+              -alias androiddebugkey \\
+              -keypass android \\
+              -dname "CN=Android Debug,O=Android,C=US" \\
+              -keyalg RSA -keysize 2048 -validity 10000 \\
+              -noprompt
+          fi
+      - name: Save persistent Android debug signing key
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: hein-pharmacy-android-debug-keystore-v1
+      - run: flutter create --platforms=android --project-name hein_pharmacy_management --org com.example .
       - name: Set Android compile SDK 36
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
