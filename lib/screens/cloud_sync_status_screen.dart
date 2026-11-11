@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../database/database_helper.dart';
 import '../services/android_outbox_sync_service.dart';
 import '../services/android_cloud_pull_service.dart';
+import '../services/android_catalogue_seed_service.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -20,6 +21,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool pulling = false;
   bool batchPreviewing = false;
   bool identityPreviewing = false;
+  bool catalogueUploading = false;
   Map<String, dynamic> batchPreview = {};
   Map<String, dynamic> identityPreview = {};
   String? error;
@@ -186,7 +188,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       Future<int> count(String table) async =>
           Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')) ?? 0;
       final rows = await db.query('sync_state',
-          where: 'key IN (?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled']);
+          where: 'key IN (?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled', 'catalogue_seed_completed_at']);
       final state = <String, String>{};
       for (final row in rows) { state[row['key'].toString()] = (row['value'] ?? '').toString(); }
       final client = Supabase.instance.client;
@@ -229,6 +231,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'outbox': 0,
           'pending': pending,
           'conflicts': 0,
+          'catalogue_seeded': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty,
         };
         loading = false;
       });
@@ -346,6 +349,76 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       }
     } finally {
       if (mounted) setState(() => fullSyncing = false);
+    }
+  }
+
+  Future<void> _seedCatalogueNow() async {
+    if (catalogueUploading || fullSyncing || syncing || pulling || loading) return;
+    if (Supabase.instance.client.auth.currentUser == null ||
+        status['reachable'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Staging Cloud Login နှင့် Device ချိတ်ဆက်မှု လိုအပ်ပါသည်')),
+      );
+      return;
+    }
+    final db = await DatabaseHelper.instance.database;
+    Future<int> count(String table) async =>
+        Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')) ?? 0;
+    final supplierCount = await count('suppliers');
+    final productCount = await count('products');
+    final barcodeCount = await count('product_barcodes');
+    final batchCount = await count('batches');
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Staging Catalogue ကို ပထမအကြိမ် Upload လုပ်မည်'),
+        content: Text(
+          'Cloud သို့ အောက်ပါ Local Catalogue Snapshot ကို တစ်ကြိမ်သာ တင်ပါမည်။\n\n'
+          'Supplier: $supplierCount\n'
+          'ဆေးစာရင်း: $productCount\n'
+          'Barcode: $barcodeCount\n'
+          'Stock Batch: $batchCount\n\n'
+          'လက်ရှိ Batch လက်ကျန် Qty ကို Cloud ၏ စတင်လက်ကျန်အဖြစ် တင်ပါမည်။ '
+          'အရောင်း/အဝယ်/Expense မှတ်တမ်းများကို ဤလုပ်ဆောင်ချက်က မတင်ပါ။ '
+          'တင်ပြီးနောက် Batch လက်ကျန်ကို ထပ်မံ Snapshot အဖြစ် အစားမထိုးနိုင်ပါ။ '
+          'Local ဆေးစာရင်း၊ Supplier၊ Stock နှင့် မှတ်တမ်းများကို မဖျက်/မပြောင်းပါ။ '
+          'Staging Cloud Catalogue လုံးဝအလွတ်ဖြစ်မှသာ Server က လက်ခံပါမည်။',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('မလုပ်တော့ပါ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('အတည်ပြုပြီး Upload လုပ်မည်'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => catalogueUploading = true);
+    try {
+      final result = await AndroidCatalogueSeedService.instance.uploadInitialCatalogue();
+      if (!mounted) return;
+      final unresolved = (result['unresolved_supplier_names'] as num?)?.toInt() ?? 0;
+      final message = 'Catalogue Upload အောင်မြင်ပါသည် • '
+          'Supplier ${result['suppliers']} • ဆေး ${result['products']} • '
+          'Barcode ${result['barcodes']} • Batch ${result['batches']}'
+          '${unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch $unresolved ခု (အမည် Snapshot သိမ်းထားသည်)' : ''}';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), duration: const Duration(seconds: 12)),
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Catalogue Upload မအောင်မြင်ပါ: $e'), duration: const Duration(seconds: 12)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => catalogueUploading = false);
     }
   }
 
@@ -749,16 +822,27 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             const SizedBox(height: 12),
             const SizedBox(height: 8),
             const Text(
-              'လက်ရှိတွင် Full Sync လုပ်ငန်းစဉ် မပြီးသေးသောကြောင့် Cloud Upload ကို ယာယီပိတ်ထားပါသည်။ '
-              'Local Data ကို မထိခိုက်စေရန်နှင့် Stock အချက်အလက် မမှားစေရန် စမ်းသပ်မှုများပြီးမှ ဖွင့်ပါမည်။',
-              style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600),
+              'ပထမအကြိမ်အတွက် Supplier၊ ဆေးစာရင်း၊ ထပ်ဆောင်း Barcode နှင့် လက်ရှိ Stock Batch Snapshot ကိုသာ တင်ပါမည်။ '
+              'ဒီလုပ်ဆောင်ချက်သည် အရောင်း/အဝယ်/Expense မှတ်တမ်းများကို မတင်ပါ။ '
+              'Cloud Catalogue အလွတ်ဖြစ်မှသာ Owner အကောင့်ဖြင့် တစ်ကြိမ်တည်း အောင်မြင်နိုင်ပြီး '
+              'ရှိပြီးသား Cloud Stock ကို အစားမထိုးနိုင်ပါ။',
             ),
             const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: null,
-              icon: const Icon(Icons.lock_outline),
-              label: const Text('Full Sync အတည်ပြုပြီးမှ ဖွင့်မည်'),
-            ),
+            if (status['catalogue_seeded'] == true)
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.check_circle, color: Colors.green),
+                title: Text('ဒီဖုန်းမှ Catalogue Seed အောင်မြင်ပြီးပါပြီ'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: catalogueUploading || loading || status['reachable'] != true
+                    ? null : _seedCatalogueNow,
+                icon: catalogueUploading
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.cloud_upload),
+                label: Text(catalogueUploading ? 'Catalogue Upload လုပ်နေသည်...' : 'Catalogue ကို Staging သို့ Upload လုပ်ရန်'),
+              ),
           ],
         ))),
         if (error != null) Padding(padding: const EdgeInsets.all(8), child: Text(error!, style: const TextStyle(color: Colors.red))),
