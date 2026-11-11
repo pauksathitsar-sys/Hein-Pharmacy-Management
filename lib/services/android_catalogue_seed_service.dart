@@ -1,0 +1,253 @@
+import 'package:sqflite/sqflite.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
+
+import '../database/database_helper.dart';
+
+/// Uploads the current local catalogue exactly once into an empty cloud pharmacy.
+/// It is intentionally separate from transaction sync: batch quantities are a
+/// baseline snapshot here, and subsequent stock changes must use atomic RPCs.
+class AndroidCatalogueSeedService {
+  AndroidCatalogueSeedService._();
+  static final instance = AndroidCatalogueSeedService._();
+
+  bool _running = false;
+
+  String _stamp(Object? value) {
+    final raw = (value ?? '').toString().trim();
+    final parsed = DateTime.tryParse(raw);
+    return (parsed ?? DateTime.now()).toUtc().toIso8601String();
+  }
+
+  String _clean(Object? value) {
+    final raw = (value ?? '').toString().trim();
+    return raw.isEmpty ? '' : raw;
+  }
+
+  String _key(String value) => value.trim().toLowerCase();
+
+  Future<Map<String, dynamic>> uploadInitialCatalogue() async {
+    if (_running) return {'status': 'busy'};
+    _running = true;
+    try {
+      final client = Supabase.instance.client;
+      final user = client.auth.currentUser;
+      if (user == null) {
+        throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+      }
+
+      final db = await DatabaseHelper.instance.database;
+      final stateRows = await db.query(
+        'sync_state',
+        where: 'key IN (?, ?, ?, ?)',
+        whereArgs: [
+          'pharmacy_id',
+          'device_uuid',
+          'catalogue_seed_operation_uuid',
+          'catalogue_seed_completed_at',
+        ],
+      );
+      final state = <String, String>{};
+      for (final row in stateRows) {
+        state[row['key'].toString()] = (row['value'] ?? '').toString();
+      }
+      final pharmacyId = state['pharmacy_id'] ?? '';
+      final deviceId = state['device_uuid'] ?? '';
+      if (pharmacyId.isEmpty || deviceId.isEmpty) {
+        throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+      }
+      if ((state['catalogue_seed_completed_at'] ?? '').isNotEmpty) {
+        throw StateError('ဒီဖုန်းမှ Catalogue Seed အောင်မြင်ပြီးသားဖြစ်သည်။ ထပ်မံ Upload မလုပ်ပါ။');
+      }
+
+      final device = await client.from('devices').select('id')
+          .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+          .eq('user_id', user.id).maybeSingle();
+      if (device == null) {
+        throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+      }
+
+      final supplierRows = await db.query(
+        'suppliers',
+        columns: [
+          'id', 'cloud_uuid', 'name', 'phone', 'address', 'note',
+          'created_at', 'sync_updated_at',
+        ],
+        orderBy: 'id ASC',
+      );
+      final productRows = await db.query(
+        'products',
+        columns: [
+          'id', 'cloud_uuid', 'name', 'name_key', 'barcode', 'min_stock',
+          'sync_updated_at', 'sync_version', 'deleted_at',
+        ],
+        orderBy: 'id ASC',
+      );
+      final barcodeRows = await db.rawQuery('''
+        SELECT pb.cloud_uuid, pb.barcode, pb.kind, pb.created_at,
+               p.cloud_uuid AS product_uuid
+        FROM product_barcodes pb
+        JOIN products p ON p.id = pb.product_id
+        ORDER BY pb.id ASC
+      ''');
+      final batchRows = await db.rawQuery('''
+        SELECT b.id, b.cloud_uuid, b.product_id, p.cloud_uuid AS product_uuid,
+               b.buying_cost, b.selling_price, b.qty, b.expiry_date,
+               b.supplier, b.source_key, b.created_at, b.sync_updated_at,
+               b.sync_version, b.deleted_at, s.cloud_uuid AS supplier_uuid
+        FROM batches b
+        JOIN products p ON p.id = b.product_id
+        LEFT JOIN suppliers s
+          ON LOWER(TRIM(s.name)) = LOWER(TRIM(b.supplier))
+        ORDER BY b.id ASC
+      ''');
+
+      if (productRows.isEmpty || batchRows.isEmpty) {
+        throw StateError('ဆေးစာရင်း သို့မဟုတ် Stock Batch မရှိပါ။ Upload မလုပ်နိုင်ပါ။');
+      }
+
+      final supplierIds = <String>{};
+      final supplierNames = <String>{};
+      final suppliers = <Map<String, dynamic>>[];
+      for (final row in supplierRows) {
+        final id = _clean(row['cloud_uuid']);
+        final name = _clean(row['name']);
+        if (id.isEmpty || name.isEmpty || !supplierIds.add(id) ||
+            !supplierNames.add(_key(name))) {
+          throw StateError('Supplier UUID/အမည် မပြည့်စုံခြင်း သို့မဟုတ် ထပ်နေခြင်းရှိသည်: $name');
+        }
+        suppliers.add({
+          'id': id,
+          'name': name,
+          'phone': row['phone'],
+          'address': row['address'],
+          'note': row['note'],
+          'created_at': _stamp(row['created_at']),
+          'updated_at': _stamp(row['sync_updated_at'] ?? row['created_at']),
+        });
+      }
+
+      final productIds = <String>{};
+      final productKeys = <String>{};
+      final products = <Map<String, dynamic>>[];
+      for (final row in productRows) {
+        final id = _clean(row['cloud_uuid']);
+        final name = _clean(row['name']);
+        final nameKey = _clean(row['name_key']);
+        if (id.isEmpty || name.isEmpty || nameKey.isEmpty ||
+            !productIds.add(id) || !productKeys.add(_key(nameKey))) {
+          throw StateError('ဆေး UUID/အမည်/Name Key မပြည့်စုံခြင်း သို့မဟုတ် ထပ်နေခြင်းရှိသည်: $name');
+        }
+        products.add({
+          'id': id,
+          'name': name,
+          'name_key': nameKey,
+          'barcode': row['barcode'],
+          'min_stock': row['min_stock'] ?? 0,
+          'created_at': _stamp(row['sync_updated_at']),
+          'updated_at': _stamp(row['sync_updated_at']),
+          'deleted_at': row['deleted_at'],
+          'version': row['sync_version'] ?? 1,
+        });
+      }
+
+      final barcodes = <Map<String, dynamic>>[];
+      final barcodeIds = <String>{};
+      final barcodeValues = <String>{};
+      for (final row in barcodeRows) {
+        final id = _clean(row['cloud_uuid']);
+        final productId = _clean(row['product_uuid']);
+        final barcode = _clean(row['barcode']);
+        if (id.isEmpty || !productIds.contains(productId) || barcode.isEmpty ||
+            !barcodeIds.add(id) || !barcodeValues.add(_key(barcode))) {
+          throw StateError('Product Barcode UUID/Product ချိတ်ဆက်မှု မမှန်ခြင်း သို့မဟုတ် Barcode ထပ်နေသည်: $barcode');
+        }
+        barcodes.add({
+          'id': id,
+          'product_id': productId,
+          'barcode': barcode,
+          'kind': _clean(row['kind']).isEmpty ? 'manufacturer' : row['kind'],
+          'created_at': _stamp(row['created_at']),
+        });
+      }
+
+      final batches = <Map<String, dynamic>>[];
+      final batchIds = <String>{};
+      var unresolvedSupplierNames = 0;
+      for (final row in batchRows) {
+        final id = _clean(row['cloud_uuid']);
+        final productId = _clean(row['product_uuid']);
+        final supplierName = _clean(row['supplier']);
+        final rawSupplierId = _clean(row['supplier_uuid']);
+        final supplierId = rawSupplierId.isEmpty ? null : rawSupplierId;
+        final qty = (row['qty'] as num?)?.toDouble();
+        if (id.isEmpty || !productIds.contains(productId) ||
+            !batchIds.add(id) || qty == null || qty < 0) {
+          throw StateError('Batch UUID/Product ချိတ်ဆက်မှု သို့မဟုတ် လက်ကျန် Qty မမှန်ပါ (Local Batch ID: ${row['id']})');
+        }
+        if (supplierName.isNotEmpty && supplierId == null) {
+          unresolvedSupplierNames++;
+        }
+        final sourceKey = _clean(row['source_key']);
+        batches.add({
+          'id': id,
+          'product_id': productId,
+          'buying_cost': row['buying_cost'],
+          'selling_price': row['selling_price'],
+          'qty': qty,
+          'expiry_date': _clean(row['expiry_date']).isEmpty
+              ? null : _clean(row['expiry_date']),
+          'supplier_id': supplierId,
+          'supplier_name_snapshot': supplierName.isEmpty ? null : supplierName,
+          'source_key': sourceKey.isEmpty ? null : sourceKey,
+          'created_at': _stamp(row['created_at']),
+          'updated_at': _stamp(row['sync_updated_at'] ?? row['created_at']),
+          'deleted_at': row['deleted_at'],
+          'version': row['sync_version'] ?? 1,
+        });
+      }
+
+      var operationId = state['catalogue_seed_operation_uuid'] ?? '';
+      if (operationId.isEmpty) {
+        operationId = const Uuid().v4();
+        await db.insert('sync_state', {
+          'key': 'catalogue_seed_operation_uuid',
+          'value': operationId,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+
+      final response = await client.rpc('sync_catalogue_bundle', params: {
+        'p_pharmacy_id': pharmacyId,
+        'p_device_id': deviceId,
+        'p_operation_id': operationId,
+        'p_suppliers': suppliers,
+        'p_products': products,
+        'p_barcodes': barcodes,
+        'p_batches': batches,
+      });
+      final result = Map<String, dynamic>.from(response as Map);
+      if (result['status'] != 'accepted') {
+        throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
+      }
+
+      final completedAt = DateTime.now().toUtc().toIso8601String();
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_completed_at',
+        'value': completedAt,
+        'updated_at': completedAt,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+      return {
+        ...result,
+        'local_suppliers': suppliers.length,
+        'local_products': products.length,
+        'local_barcodes': barcodes.length,
+        'local_batches': batches.length,
+        'unresolved_supplier_names': unresolvedSupplierNames,
+      };
+    } finally {
+      _running = false;
+    }
+  }
+}
