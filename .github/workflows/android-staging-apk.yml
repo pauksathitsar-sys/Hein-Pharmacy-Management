@@ -131,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           flutter build apk --debug \
-            --build-number="${{ github.run_number }}" \
+            --build-number="$((100000 + ${{ github.run_number }}))" \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
       - name: Verify APK uses persistent signing key
