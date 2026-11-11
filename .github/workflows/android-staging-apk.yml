@@ -116,7 +116,7 @@ jobs:
           if "persistentDebug" not in text:
               if "android {" not in text:
                   raise SystemExit("Could not find android block in Gradle file")
-              text = text.replace("android {", "android {\\n" + block, 1)
+              text = text.replace("android {", "android {\n" + block, 1)
               path.write_text(text)
           print(f"Configured persistent debug signing in {path}")
           PY
