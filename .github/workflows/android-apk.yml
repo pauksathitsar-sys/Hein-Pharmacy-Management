@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [release-ready-full-app]
   push:
-    branches: [android, cloud-sync, full-cloud-sync-phase1, release-ready-full-app, fix/android-apk-stable-signing]
+    branches: [android, cloud-sync, full-cloud-sync-phase1, release-ready-full-app, feat/full-sync-orchestrator]
 concurrency:
   group: android-apk-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

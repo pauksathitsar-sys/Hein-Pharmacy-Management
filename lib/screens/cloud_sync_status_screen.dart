@@ -15,6 +15,7 @@ class CloudSyncStatusScreen extends StatefulWidget {
 class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool loading = true;
   bool syncing = false;
+  bool fullSyncing = false;
   bool pulling = false;
   bool batchPreviewing = false;
   bool identityPreviewing = false;
@@ -87,7 +88,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         'batches': await count('batches'),
         'suppliers': await count('suppliers'),
         'outbox': await count('sync_outbox'),
-        'conflicts': await count('sync_conflicts'),
+        'conflicts': Sqflite.firstIntValue(await db.rawQuery(
+          'SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL')) ?? 0,
       };
       final preflight = await DatabaseHelper.instance.cloudSyncPreflight();
       final conflicts = await db.query('sync_conflicts',
@@ -144,6 +146,59 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
+
+  /// Runs supported Local -> Cloud dispatch first, then Cloud -> Local pull.
+  /// Unsupported outbox entities remain queued; this is not a destructive reset.
+  Future<void> _fullSyncNow() async {
+    if (fullSyncing || syncing || pulling) return;
+    setState(() => fullSyncing = true);
+    try {
+      final push = await AndroidOutboxSyncService.instance.syncPending(limit: 100);
+      if (!mounted) return;
+      if (push['status'] == 'busy') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Push Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
+        );
+        return;
+      }
+
+      final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
+      if (!mounted) return;
+      if (pull['status'] == 'busy') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Pull Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
+        );
+        return;
+      }
+
+      final results = Map<String, dynamic>.from(pull['results'] as Map? ?? {});
+      final errors = Map<String, dynamic>.from(pull['errors'] as Map? ?? {});
+      int sumField(String field) => results.values.fold<int>(0, (sum, value) {
+        final row = value is Map ? value : const <String, dynamic>{};
+        return sum + ((row[field] as num?)?.toInt() ?? 0);
+      });
+      final pulled = sumField('inserted') + sumField('updated');
+      final pullConflicts = sumField('conflicts');
+      final sent = (push['sent'] as num?)?.toInt() ?? 0;
+      final failed = (push['failed'] as num?)?.toInt() ?? 0;
+      final deferred = (push['deferred'] as num?)?.toInt() ?? 0;
+      final message = 'Cloud သို့ပို့ပြီး $sent ခု • Push အမှား $failed ခု • '
+          'မပံ့ပိုးသေး/စောင့်ဆိုင်း $deferred ခု • Cloud မှရရှိ $pulled ခု • '
+          'Pull Conflict $pullConflicts ခု • Pull Error ${errors.length} မျိုး';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), duration: const Duration(seconds: 10)),
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('နှစ်ဘက် Sync မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => fullSyncing = false);
+    }
+  }
 
   Future<void> _runAllDiagnostics() async {
     if (runningDiagnostics) return;
@@ -340,6 +395,61 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           color: good ? Colors.green.shade700 : null))),
   );
 
+  void _showConflictDetails(Map<String, Object?> row) {
+    final entity = (row['entity_type'] ?? 'Data').toString();
+    final uuid = (row['entity_uuid'] ?? '').toString();
+    final reason = (row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ').toString();
+    final createdAt = (row['created_at'] ?? '').toString();
+    final localPayload = (row['local_payload'] ?? '').toString();
+    final serverPayload = (row['server_payload'] ?? 'Cloud Data မရှိပါ').toString();
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('$entity Conflict အသေးစိတ်'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('အမျိုးအစား', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(entity),
+                const SizedBox(height: 8),
+                const Text('Record UUID', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(uuid.isEmpty ? '-' : uuid),
+                const SizedBox(height: 8),
+                const Text('ဖြစ်ရသည့်အကြောင်းရင်း', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(reason),
+                const SizedBox(height: 8),
+                const Text('ဖြစ်ပွားသည့်အချိန်', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(createdAt.isEmpty ? '-' : createdAt),
+                const Divider(height: 24),
+                const Text('Local Data', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(localPayload.isEmpty ? '-' : localPayload),
+                const Divider(height: 24),
+                const Text('Cloud Data', style: TextStyle(fontWeight: FontWeight.bold)),
+                SelectableText(serverPayload),
+                const SizedBox(height: 8),
+                const Text(
+                  'ဤစာမျက်နှာသည် ကြည့်ရှုရန်သာဖြစ်ပြီး Data ကို ပြင်ဆင်ခြင်း/ဖျက်ခြင်း မလုပ်ပါ။',
+                  style: TextStyle(color: Colors.deepOrange, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('ပိတ်ရန်'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Cloud Sync အခြေအနေ'),
@@ -391,6 +501,25 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('Supplier', '${status['suppliers'] ?? 0}'),
         ])),
         const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('နှစ်ဘက် Sync စမ်းသပ်ရန် (Push → Pull)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text(
+              'အရင်ဆုံး Local မှ ပံ့ပိုးထားသော Queue များကို Cloud သို့ပို့ပြီး၊ ထို့နောက် Cloud မှ လက်ရှိပံ့ပိုးထားသော ဆေး၊ Supplier၊ Batch၊ အရောင်း၊ အဝယ်၊ အသုံးစရိတ်နှင့် Stock မှတ်တမ်းများကို ပြန်ယူပါမည်။ '
+              'မပံ့ပိုးသေးသော Queue များကို မဖျက်ဘဲ စောင့်ဆိုင်းအဖြစ်ထားပါမည်။ Conflict ဖြစ်ပါက အလိုအလျောက် အစားမထိုးပါ။',
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: fullSyncing || syncing || pulling || loading ? null : _fullSyncNow,
+              icon: fullSyncing
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.sync_alt),
+              label: Text(fullSyncing ? 'နှစ်ဘက် Sync လုပ်နေသည်...' : 'နှစ်ဘက် Sync စမ်းသပ်ရန်'),
+            ),
+          ],
+        ))),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -469,20 +598,31 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('နောက်ဆုံး Conflict ${conflictRows.length} ခုကို ပြသထားသည်။ Conflict ကို အလိုအလျောက် မဖြေရှင်းပါ။'),
+            Text('မဖြေရှင်းရသေးသော Conflict ${status['conflicts'] ?? 0} ခု • နောက်ဆုံး Conflict History ${conflictRows.length} ခုကို ပြသထားသည်။ Data တူညီကြောင်း အတည်ပြုပြီးမှသာ အဟောင်းကို ဖြေရှင်းပြီးအဖြစ် သတ်မှတ်သည်။'),
             if (conflictRows.isEmpty)
               const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Conflict မှတ်တမ်း မရှိသေးပါ။'))
             else
-              ...conflictRows.map((row) => ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text('${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''}',
-                  maxLines: 2, overflow: TextOverflow.ellipsis),
-                subtitle: Text('${row['reason'] ?? ''}'),
-                children: [
-                  Align(alignment: Alignment.centerLeft, child: SelectableText(
-                    'ရက်စွဲ: ${row['created_at'] ?? ''}\n\nLocal Data:\n${row['local_payload'] ?? ''}\n\nCloud Data:\n${row['server_payload'] ?? ''}',
-                  )),
-                ],
+              ...conflictRows.map((row) => Card(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                child: ListTile(
+                  leading: Icon(
+                    row['resolved_at'] == null
+                        ? Icons.warning_amber_rounded
+                        : Icons.check_circle_outline,
+                    color: row['resolved_at'] == null
+                        ? Colors.deepOrange
+                        : Colors.green,
+                  ),
+                  title: Text(
+                    '${row['entity_type'] ?? 'Data'} • ${row['entity_uuid'] ?? ''} • ${row['resolved_at'] == null ? 'မဖြေရှင်းရသေး' : 'ဖြေရှင်းပြီး'}',
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                    '${row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ'}'
+                    '${row['resolved_at'] == null ? '' : '\\nဖြေရှင်းချိန်: ${row['resolved_at']}'}',
+                    maxLines: 3, overflow: TextOverflow.ellipsis),
+                  trailing: const Icon(Icons.open_in_new),
+                  onTap: () => _showConflictDetails(row),
+                ),
               )),
           ],
         ))),
