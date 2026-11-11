@@ -15,6 +15,16 @@ class AndroidOutboxSyncService {
   static final instance = AndroidOutboxSyncService._();
   bool _running = false;
 
+  // Local transaction timestamps are stored as device-local wall time.
+  // Convert them to an explicit UTC instant only at the Cloud boundary.
+  String? _toUtcIso8601(Object? value) {
+    final raw = (value ?? '').toString().trim();
+    if (raw.isEmpty) return null;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    return parsed.toUtc().toIso8601String();
+  }
+
   static const _directTables = <String>{'suppliers', 'products', 'expenses'};
 
 
@@ -27,28 +37,57 @@ class AndroidOutboxSyncService {
     if (headers.isEmpty) throw StateError('Local Sale မတွေ့ပါ');
     final sale = headers.first;
     final rows = await db.rawQuery('''
-      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid
+      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
+        b.qty AS remaining_qty
       FROM sale_items si
       JOIN products p ON p.id = si.product_id
       JOIN batches b ON b.id = si.batch_id
       WHERE si.sale_id = ? ORDER BY si.id
     ''', [sale['id']]);
     if (rows.isEmpty) throw StateError('Sale Item မရှိပါ');
+    // Avoid SQLite window functions so this also works with older Android
+    // system SQLite versions. Sale and movement rows share the sale timestamp.
+    final movementRows = await db.rawQuery('''
+      SELECT sm.batch_id, sm.cloud_uuid, sm.created_at
+      FROM stock_movements sm
+      WHERE sm.kind = 'sale_out'
+        AND sm.created_at = ?
+        AND sm.batch_id IN (SELECT batch_id FROM sale_items WHERE sale_id = ?)
+      ORDER BY sm.batch_id, sm.id
+    ''', [sale['created_at'], sale['id']]);
+    final movementsByBatch = <int, List<Map<String, Object?>>>{};
+    for (final movement in movementRows) {
+      final batchId = (movement['batch_id'] as num).toInt();
+      movementsByBatch.putIfAbsent(batchId, () => <Map<String, Object?>>[])
+          .add(Map<String, Object?>.from(movement));
+    }
+    final movementIndexes = <int, int>{};
     final items = <Map<String, dynamic>>[];
     final related = <Map<String, String>>[];
     for (final row in rows) {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
       final itemUuid = (row['cloud_uuid'] ?? '').toString();
-      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty) {
-        throw StateError('Sale Item တွင် Product/Batch/Item UUID မပြည့်စုံပါ');
+      final batchLocalId = (row['batch_id'] as num).toInt();
+      final candidates = movementsByBatch[batchLocalId] ?? const [];
+      final movementIndex = movementIndexes[batchLocalId] ?? 0;
+      final movement = movementIndex < candidates.length
+          ? candidates[movementIndex] : null;
+      movementIndexes[batchLocalId] = movementIndex + 1;
+      final movementUuid = (movement?['cloud_uuid'] ?? '').toString();
+      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
+          movementUuid.isEmpty || row['remaining_qty'] == null) {
+        throw StateError('Sale Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် လက်ကျန် မပြည့်စုံပါ');
       }
       items.add({
-        'id': itemUuid, 'product_id': productUuid, 'batch_id': batchUuid,
+        'id': itemUuid, 'movement_id': movementUuid,
+        'movement_created_at': _toUtcIso8601(movement?['created_at']),
+        'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'unit_price': row['unit_price'],
-        'unit_cost': row['unit_cost'],
+        'unit_cost': row['unit_cost'], 'remaining_qty': row['remaining_qty'],
       });
       related.add({'table': 'sale_items', 'uuid': itemUuid});
+      related.add({'table': 'stock_movements', 'uuid': movementUuid});
       related.add({'table': 'batches', 'uuid': batchUuid});
     }
     final response = await client.rpc('record_pharmacy_sale', params: {
@@ -56,7 +95,7 @@ class AndroidOutboxSyncService {
       'p_device_id': deviceId,
       'p_sale': {
         'id': saleUuid, 'receipt_number': sale['receipt_number'],
-        'created_at': sale['created_at'], 'total': sale['total'],
+        'created_at': _toUtcIso8601(sale['created_at']), 'total': sale['total'],
         'profit': sale['profit'] ?? 0,
       },
       'p_items': items,
@@ -79,8 +118,14 @@ class AndroidOutboxSyncService {
     final purchase = headers.first;
     final rows = await db.rawQuery('''
       SELECT pi.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
-        b.selling_price, b.expiry_date, b.supplier AS batch_supplier,
-        b.source_key
+        b.qty AS remaining_qty, b.selling_price, b.expiry_date,
+        b.supplier AS batch_supplier, b.source_key,
+        (SELECT sm.cloud_uuid FROM stock_movements sm
+          WHERE sm.batch_id = b.id AND sm.kind = 'purchase_in'
+          ORDER BY sm.id LIMIT 1) AS movement_uuid,
+        (SELECT sm.created_at FROM stock_movements sm
+          WHERE sm.batch_id = b.id AND sm.kind = 'purchase_in'
+          ORDER BY sm.id LIMIT 1) AS movement_created_at
       FROM purchase_items pi
       JOIN products p ON p.id = pi.product_id
       JOIN batches b ON b.id = pi.batch_id
@@ -107,26 +152,32 @@ class AndroidOutboxSyncService {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
       final itemUuid = (row['cloud_uuid'] ?? '').toString();
-      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty) {
-        throw StateError('Purchase Item တွင် Product/Batch/Item UUID မပြည့်စုံပါ');
+      final movementUuid = (row['movement_uuid'] ?? '').toString();
+      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
+          movementUuid.isEmpty || row['remaining_qty'] == null) {
+        throw StateError('Purchase Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် လက်ကျန် မပြည့်စုံပါ');
       }
       final itemSupplier = (row['batch_supplier'] ?? supplierName).toString().trim();
       items.add({
-        'id': itemUuid, 'product_id': productUuid, 'batch_id': batchUuid,
+        'id': itemUuid, 'movement_id': movementUuid,
+        'movement_created_at': _toUtcIso8601(row['movement_created_at']),
+        'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'cost': row['cost'],
         'selling_price': row['selling_price'],
         'expiry_date': row['expiry_date'],
         'supplier_id': supplierUuid, 'supplier_name': itemSupplier,
         'source_key': row['source_key'],
+        'remaining_qty': row['remaining_qty'],
       });
       related.add({'table': 'purchase_items', 'uuid': itemUuid});
+      related.add({'table': 'stock_movements', 'uuid': movementUuid});
       related.add({'table': 'batches', 'uuid': batchUuid});
     }
     final response = await client.rpc('record_pharmacy_purchase', params: {
       'p_operation_id': purchaseUuid, 'p_pharmacy_id': pharmacyId,
       'p_device_id': deviceId,
       'p_purchase': {
-        'id': purchaseUuid, 'created_at': purchase['created_at'],
+        'id': purchaseUuid, 'created_at': _toUtcIso8601(purchase['created_at']),
         'total': purchase['total'], 'supplier_id': supplierUuid,
         'supplier_name': supplierName,
       },
@@ -289,16 +340,27 @@ class AndroidOutboxSyncService {
         where: "status = 'in_progress'",
       );
 
-      final queue = await db.query(
-        'sync_outbox',
-        where: "status IN ('pending','failed') AND attempts < 5",
-        orderBy: 'created_at ASC, id ASC',
-        limit: limit,
-      );
+      // Process the complete eligible queue in bounded pages. Advancing by
+      // the immutable local outbox ID prevents deferred rows from being
+      // selected repeatedly and avoids silently leaving rows beyond page 1.
+      var lastOutboxId = 0;
+      var checked = 0;
+      final pageLimit = limit < 1 ? 1 : limit;
+      while (true) {
+        final queue = await db.query(
+          'sync_outbox',
+          where: "id > ? AND status IN ('pending','failed') AND attempts < 5",
+          whereArgs: [lastOutboxId],
+          orderBy: 'id ASC',
+          limit: pageLimit,
+        );
+        if (queue.isEmpty) break;
 
-      for (final entry in queue) {
-        final table = (entry['entity_type'] ?? '').toString();
-        final outboxId = (entry['id'] as num).toInt();
+        for (final entry in queue) {
+          final table = (entry['entity_type'] ?? '').toString();
+          final outboxId = (entry['id'] as num).toInt();
+          lastOutboxId = outboxId;
+          checked++;
         if ((entry['operation'] ?? 'upsert') != 'upsert') {
           deferred++;
           continue;
@@ -442,6 +504,8 @@ class AndroidOutboxSyncService {
             'last_error': e.toString(),
           }, where: 'id = ?', whereArgs: [outboxId]);
         }
+        }
+        if (queue.length < pageLimit) break;
       }
 
       return {
@@ -449,7 +513,7 @@ class AndroidOutboxSyncService {
         'sent': sent,
         'failed': failed,
         'deferred': deferred,
-        'checked': queue.length,
+        'checked': checked,
       };
     } finally {
       _running = false;
