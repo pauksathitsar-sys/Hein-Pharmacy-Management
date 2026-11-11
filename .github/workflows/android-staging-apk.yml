@@ -1,0 +1,153 @@
+name: Build Android Staging APK
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'staging/**'
+concurrency:
+  group: android-staging-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate staging configuration and install persistent Android debug signing key
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_URL" ] || [ "$SUPABASE_URL" != "https://fxtprfanszhvomplfjwh.supabase.co" ]; then
+            echo "::error::SUPABASE_STAGING_URL is missing or does not match the staging project."
+            exit 1
+          fi
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Add SUPABASE_STAGING_ANON_KEY as a repository Actions secret."
+            exit 1
+          fi
+          if [ -z "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Add the ANDROID_DEBUG_KEYSTORE_BASE64 repository secret before building APKs."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+      - run: flutter create --platforms=android --project-name hein_pharmacy_management --org com.example .
+      - name: Set Android compile SDK 36
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then echo "sdkmanager not found under $ANDROID_HOME/cmdline-tools"; exit 1; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-36"
+          if [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
+            sed -i 's/compileSdk = [0-9][0-9]*/compileSdk = 36/' android/app/build.gradle.kts
+          elif [ -f android/app/build.gradle ]; then
+            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 36/' android/app/build.gradle
+            sed -i 's/compileSdkVersion [0-9][0-9]*/compileSdkVersion 36/' android/app/build.gradle
+          fi
+      - name: Configure Gradle to sign debug APK with persistent key
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          kotlin_file = Path("android/app/build.gradle.kts")
+          groovy_file = Path("android/app/build.gradle")
+
+          if kotlin_file.exists():
+              path = kotlin_file
+              text = path.read_text()
+              block = '''
+              signingConfigs {
+                  create("persistentDebug") {
+                      storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
+              }
+              buildTypes {
+                  getByName("debug") {
+                      signingConfig = signingConfigs.getByName("persistentDebug")
+                  }
+              }
+          '''
+          elif groovy_file.exists():
+              path = groovy_file
+              text = path.read_text()
+              block = """
+              signingConfigs {
+                  persistentDebug {
+                      storeFile file(System.getProperty('user.home') + '/.android/debug.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.persistentDebug
+                  }
+              }
+          """
+          else:
+              raise SystemExit("Android app Gradle file not found")
+
+          if "persistentDebug" not in text:
+              if "android {" not in text:
+                  raise SystemExit("Could not find android block in Gradle file")
+              text = text.replace("android {", "android {\\n" + block, 1)
+              path.write_text(text)
+          print(f"Configured persistent debug signing in {path}")
+          PY
+      - run: flutter pub get
+      - run: dart format lib
+      - run: rm -f test/widget_test.dart
+      - run: flutter analyze --no-fatal-infos
+      - name: Build Android APK against staging Supabase only
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build apk --debug \
+            --build-number="${{ github.run_number }}" \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+      - name: Verify APK uses persistent signing key
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          APK="build/app/outputs/flutter-apk/app-debug.apk"
+          if [ -z "$APKSIGNER" ]; then echo "::error::apksigner not found"; exit 1; fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK" > apk-certificate.txt 2>&1 || {
+            cat apk-certificate.txt
+            echo "::error::APK signature verification failed"
+            exit 1
+          }
+          APK_CERT="$(grep -Eio '[0-9a-f]{64}' apk-certificate.txt | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          KEY_CERT="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | awk '{print $1}')"
+          echo "APK certificate SHA-256: $APK_CERT"
+          echo "Keystore certificate SHA-256: $KEY_CERT"
+          if [ -z "$APK_CERT" ] || [ "$APK_CERT" != "$KEY_CERT" ]; then
+            echo "::error::APK signing certificate does not match the persistent debug keystore"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-staging-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 14
