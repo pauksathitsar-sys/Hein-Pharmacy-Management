@@ -340,16 +340,27 @@ class AndroidOutboxSyncService {
         where: "status = 'in_progress'",
       );
 
-      final queue = await db.query(
-        'sync_outbox',
-        where: "status IN ('pending','failed') AND attempts < 5",
-        orderBy: 'created_at ASC, id ASC',
-        limit: limit,
-      );
+      // Process the complete eligible queue in bounded pages. Advancing by
+      // the immutable local outbox ID prevents deferred rows from being
+      // selected repeatedly and avoids silently leaving rows beyond page 1.
+      var lastOutboxId = 0;
+      var checked = 0;
+      final pageLimit = limit < 1 ? 1 : limit;
+      while (true) {
+        final queue = await db.query(
+          'sync_outbox',
+          where: "id > ? AND status IN ('pending','failed') AND attempts < 5",
+          whereArgs: [lastOutboxId],
+          orderBy: 'id ASC',
+          limit: pageLimit,
+        );
+        if (queue.isEmpty) break;
 
-      for (final entry in queue) {
-        final table = (entry['entity_type'] ?? '').toString();
-        final outboxId = (entry['id'] as num).toInt();
+        for (final entry in queue) {
+          final table = (entry['entity_type'] ?? '').toString();
+          final outboxId = (entry['id'] as num).toInt();
+          lastOutboxId = outboxId;
+          checked++;
         if ((entry['operation'] ?? 'upsert') != 'upsert') {
           deferred++;
           continue;
@@ -493,6 +504,8 @@ class AndroidOutboxSyncService {
             'last_error': e.toString(),
           }, where: 'id = ?', whereArgs: [outboxId]);
         }
+        }
+        if (queue.length < pageLimit) break;
       }
 
       return {
@@ -500,7 +513,7 @@ class AndroidOutboxSyncService {
         'sent': sent,
         'failed': failed,
         'deferred': deferred,
-        'checked': queue.length,
+        'checked': checked,
       };
     } finally {
       _running = false;
