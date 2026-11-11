@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../database/database_helper.dart';
 import '../services/android_outbox_sync_service.dart';
 import '../services/android_cloud_pull_service.dart';
@@ -33,76 +34,148 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   Future<void> _loginToCloud() async {
     final emailController = TextEditingController();
     final passwordController = TextEditingController();
+    final pharmacyController = TextEditingController(text: 'Hein ဆေးဆိုင်');
+    var createAccount = false;
     try {
       final credentials = await showDialog<List<String>>(
         context: context,
         barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Cloud အကောင့် Login'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('လက်ရှိ Hein ဆေးဆိုင် Cloud အကောင့်ကို အသုံးပြုပါ။ App ထဲရှိ Local Data များကို မဖျက်ပါ။'),
-              const SizedBox(height: 12),
-              TextField(
-                controller: emailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text(createAccount ? 'Staging အကောင့်အသစ်ဖွင့်ရန်' : 'Cloud အကောင့် Login'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Staging Project သည် Production အကောင့်နှင့် သီးခြားဖြစ်သည်။ ဤလုပ်ဆောင်မှုများကြောင့် ဖုန်းထဲရှိ Local Data များ မဖျက်ပါ။'),
+                  const SizedBox(height: 12),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Login')),
+                      ButtonSegment(value: true, label: Text('အကောင့်အသစ်')),
+                    ],
+                    selected: {createAccount},
+                    onSelectionChanged: (values) => setDialogState(() => createAccount = values.first),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: passwordController,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'Password (အနည်းဆုံး ၆ လုံး)', border: OutlineInputBorder()),
+                  ),
+                  if (createAccount) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: pharmacyController,
+                      decoration: const InputDecoration(labelText: 'ဆေးဆိုင်အမည်', border: OutlineInputBorder()),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: passwordController,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder()),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('မလုပ်တော့ပါ'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final email = emailController.text.trim();
+                  final password = passwordController.text;
+                  if (email.isNotEmpty && password.length >= 6 &&
+                      (!createAccount || pharmacyController.text.trim().length >= 2)) {
+                    Navigator.pop(dialogContext, [
+                      email, password, createAccount ? 'signup' : 'login',
+                      pharmacyController.text.trim(),
+                    ]);
+                  }
+                },
+                child: Text(createAccount ? 'အကောင့်ဖွင့်မည်' : 'Login ဝင်မည်'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('မလုပ်တော့ပါ'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final email = emailController.text.trim();
-                final password = passwordController.text;
-                if (email.isNotEmpty && password.isNotEmpty) {
-                  Navigator.pop(dialogContext, [email, password]);
-                }
-              },
-              child: const Text('Login ဝင်မည်'),
-            ),
-          ],
         ),
       );
       if (credentials == null) return;
       setState(() => loading = true);
-      await Supabase.instance.client.auth.signInWithPassword(
-        email: credentials[0],
-        password: credentials[1],
-      );
+      final auth = Supabase.instance.client.auth;
+      if (credentials[2] == 'signup') {
+        final result = await auth.signUp(email: credentials[0], password: credentials[1]);
+        if (result.session == null) {
+          if (mounted) {
+            setState(() => loading = false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('အကောင့်ဖွင့်ရန် အီးမေးလ်အတည်ပြုချက် လိုအပ်ပါသည်။ Email ကိုအတည်ပြုပြီး Cloud Login မှတစ်ဆင့် ဝင်ပါ။'), duration: Duration(seconds: 8)),
+            );
+          }
+          return;
+        }
+        final db = await DatabaseHelper.instance.database;
+        final rows = await db.query('sync_state', columns: ['value'],
+            where: 'key = ?', whereArgs: ['device_uuid'], limit: 1);
+        final deviceId = rows.isNotEmpty && (rows.first['value'] ?? '').toString().isNotEmpty
+            ? rows.first['value'].toString()
+            : const Uuid().v4();
+        await db.insert('sync_state', {
+          'key': 'device_uuid', 'value': deviceId,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        final platform = Theme.of(context).platform == TargetPlatform.android ? 'android' : 'web';
+        final pharmacyId = await Supabase.instance.client.rpc(
+          'create_pharmacy_for_current_user',
+          params: {
+            'p_name': credentials[3],
+            'p_device_id': deviceId,
+            'p_device_label': 'Hein Pharmacy Android',
+            'p_platform': platform,
+          },
+        );
+        final now = DateTime.now().toUtc().toIso8601String();
+        final identity = {
+          'pharmacy_id': pharmacyId.toString(),
+          'cloud_enabled': 'true',
+          'cloud_user_id': result.user!.id,
+          'pharmacy_name': credentials[3],
+        };
+        for (final entry in identity.entries) {
+          await db.insert('sync_state', {
+            'key': entry.key, 'value': entry.value, 'updated_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      } else {
+        await auth.signInWithPassword(email: credentials[0], password: credentials[1]);
+      }
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cloud အကောင့် Login အောင်မြင်ပါသည်')),
+        SnackBar(content: Text(credentials[2] == 'signup'
+            ? 'Staging အကောင့်နှင့် ဆေးဆိုင်ဖန်တီးမှု အောင်မြင်ပါသည်'
+            : 'Cloud အကောင့် Login အောင်မြင်ပါသည်')),
       );
     } on AuthException catch (e) {
       if (mounted) {
         setState(() => loading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Login မအောင်မြင်ပါ: ${e.message}')),
+          SnackBar(content: Text('Cloud အကောင့်လုပ်ဆောင်မှု မအောင်မြင်ပါ: ${e.message}')),
         );
       }
     } catch (e) {
       if (mounted) {
         setState(() => loading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Cloud Login မအောင်မြင်ပါ: $e')),
+          SnackBar(content: Text('Cloud အကောင့်လုပ်ဆောင်မှု မအောင်မြင်ပါ: $e')),
         );
       }
     } finally {
       emailController.dispose();
       passwordController.dispose();
+      pharmacyController.dispose();
     }
   }
 
