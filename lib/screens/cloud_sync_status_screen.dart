@@ -30,6 +30,82 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   @override
   void initState() { super.initState(); _load(); }
 
+  Future<void> _loginToCloud() async {
+    final emailController = TextEditingController();
+    final passwordController = TextEditingController();
+    try {
+      final credentials = await showDialog<List<String>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Cloud အကောင့် Login'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('လက်ရှိ Hein ဆေးဆိုင် Cloud အကောင့်ကို အသုံးပြုပါ။ App ထဲရှိ Local Data များကို မဖျက်ပါ။'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: emailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passwordController,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('မလုပ်တော့ပါ'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final email = emailController.text.trim();
+                final password = passwordController.text;
+                if (email.isNotEmpty && password.isNotEmpty) {
+                  Navigator.pop(dialogContext, [email, password]);
+                }
+              },
+              child: const Text('Login ဝင်မည်'),
+            ),
+          ],
+        ),
+      );
+      if (credentials == null) return;
+      setState(() => loading = true);
+      await Supabase.instance.client.auth.signInWithPassword(
+        email: credentials[0],
+        password: credentials[1],
+      );
+      await _load();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cloud အကောင့် Login အောင်မြင်ပါသည်')),
+      );
+    } on AuthException catch (e) {
+      if (mounted) {
+        setState(() => loading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Login မအောင်မြင်ပါ: ${e.message}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => loading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Cloud Login မအောင်မြင်ပါ: $e')),
+        );
+      }
+    } finally {
+      emailController.dispose();
+      passwordController.dispose();
+    }
+  }
+
   Future<void> _load() async {
     setState(() { loading = true; error = null; });
     try {
@@ -458,6 +534,26 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     body: loading ? const Center(child: CircularProgressIndicator())
       : error != null ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(error!)))
       : ListView(padding: const EdgeInsets.all(16), children: [
+        if (Supabase.instance.client.auth.currentUser == null)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Cloud အကောင့် Login မဝင်ရသေးပါ', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  const Text('Sync မလုပ်မီ Cloud အကောင့်သို့ Login ဝင်ရန် လိုအပ်ပါသည်။ Login ဝင်ခြင်းကြောင့် ဖုန်းထဲရှိ Local Data များ မပျက်ပါ။'),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: _loginToCloud,
+                    icon: const Icon(Icons.login),
+                    label: const Text('Cloud Login ဝင်ရန်'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
