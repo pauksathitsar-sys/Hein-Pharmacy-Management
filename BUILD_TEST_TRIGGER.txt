@@ -1,0 +1,1 @@
+Temporary trigger commit to test whether GitHub Actions schedules on a separate staging branch.
