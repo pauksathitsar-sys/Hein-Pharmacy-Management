@@ -35,6 +35,8 @@ jobs:
           printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: flutter create --platforms=android --project-name hein_pharmacy_management --org com.example .
+      - name: Install Pillow for launcher PNG generation
+        run: python3 -m pip install --user Pillow
       - name: Install Hein pharmacy launcher icons (adaptive + legacy)
         run: |
           python3 - <<'PY'
