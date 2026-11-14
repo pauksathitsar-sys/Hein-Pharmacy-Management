@@ -49,22 +49,6 @@ class TestDataCleanupService {
       'pharmacy_id': pharmacyId, 'device_id': deviceId};
   }
 
-  Future<int> _cloudCount(SupabaseClient client, String table, String pharmacyId) async {
-    var total = 0;
-    var offset = 0;
-    const pageSize = 500;
-    while (true) {
-      final rows = await client.from(table).select('id')
-        .eq('pharmacy_id', pharmacyId)
-        .order('id')
-        .range(offset, offset + pageSize - 1);
-      total += rows.length;
-      if (rows.length < pageSize) break;
-      offset += pageSize;
-    }
-    return total;
-  }
-
   Future<Map<String, dynamic>> preview() async {
     final ctx = await _context();
     final client = ctx['client'] as SupabaseClient;
