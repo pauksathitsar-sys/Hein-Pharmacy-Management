@@ -234,7 +234,7 @@ class _BackupScreenState extends State<BackupScreen> {
               const Text('လုပ်ဆောင်နေပါသည်…', textAlign: TextAlign.center),
             ],
             const SizedBox(height: 18),
-            const Text(
+            Text(
               'သတိပြုရန်: Restore လုပ်ခြင်းသည် လက်ရှိဒေတာကို Backup ထဲရှိ ဒေတာဖြင့် အစားထိုးမည်။ မသေချာပါက Restore မလုပ်ပါနှင့်။',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
