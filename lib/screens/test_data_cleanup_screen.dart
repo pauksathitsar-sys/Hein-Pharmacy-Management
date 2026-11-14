@@ -70,7 +70,7 @@ class _TestDataCleanupScreenState extends State<TestDataCleanupScreen> {
       completed = true;
       if (mounted) {
         setState(() {});
-        _message('Local နှင့် Cloud ရှင်းလင်းမှု အောင်မြင်ပါသည်။ Backup: $backupPath');
+        _message('Local နှင့် Cloud ရှင်းလင်းမှု အောင်မြင်ပါသည်။ Backup နှစ်ဖိုင် သိမ်းဆည်းပြီးပါပြီ။');
       }
     } catch (e) {
       if (mounted) _message('ရှင်းလင်းမှု မပြီးမြောက်ပါ: $e');
