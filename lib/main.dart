@@ -8,6 +8,7 @@ import 'screens/operations_screen.dart';
 import 'screens/suppliers_screen.dart';
 import 'screens/backup_screen.dart';
 import 'screens/stock_adjustment_screen.dart';
+import 'screens/stock_cleanup_screen.dart';
 import 'screens/cloud_setup_screen.dart';
 import 'screens/cloud_sync_status_screen.dart';
 
@@ -72,7 +73,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       setState(() => tab = 2);
       return;
     }
-    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => route == 'Suppliers' ? const SuppliersScreen() : route == 'Backup' ? const BackupScreen() : route == 'Stock Adjustment' ? const StockAdjustmentScreen() : route == 'Cloud Sync' ? const CloudSyncStatusScreen() : OperationsScreen(mode: route)));
+    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => route == 'Suppliers' ? const SuppliersScreen() : route == 'Backup' ? const BackupScreen() : route == 'Stock Adjustment' ? const StockAdjustmentScreen() : route == 'Stock Cleanup' ? const StockCleanupScreen() : route == 'Cloud Sync' ? const CloudSyncStatusScreen() : OperationsScreen(mode: route)));
     if (mounted && changed == true) setState(() {});
   }
 
@@ -151,6 +152,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('အသုံးစရိတ်', 'Expenses'), Icons.account_balance_wallet_outlined, 'Expenses'),
                   _menuTile(t('ကုန်ပေးသွင်းသူ', 'Suppliers'), Icons.local_shipping_outlined, 'Suppliers'),
                   _menuTile(t('Stock ချိန်ညှိရန်', 'Stock Adjustment'), Icons.tune, 'Stock Adjustment'),
+                  _menuTile(t('Stock ရှင်းလင်းရန်', 'Stock Cleanup'), Icons.delete_sweep_outlined, 'Stock Cleanup'),
                   _menuTile(t('Backup / Restore', 'Backup / Restore'), Icons.backup_outlined, 'Backup'),
                   _menuTile(t('Cloud Sync', 'Cloud Sync'), Icons.cloud_sync_outlined, 'Cloud Sync'),
                 ],
