@@ -361,7 +361,62 @@ class AndroidOutboxSyncService {
           final outboxId = (entry['id'] as num).toInt();
           lastOutboxId = outboxId;
           checked++;
-        if ((entry['operation'] ?? 'upsert') != 'upsert') {
+        final operation = (entry['operation'] ?? 'upsert').toString();
+        if (operation == 'delete') {
+          if (!_directTables.contains(table)) {
+            deferred++;
+            continue;
+          }
+          await db.update('sync_outbox', {'status': 'in_progress'},
+              where: 'id = ?', whereArgs: [outboxId]);
+          try {
+            final decoded = jsonDecode(entry['payload'].toString());
+            if (decoded is! Map) {
+              throw const FormatException('Delete outbox payload ပုံစံ မမှန်ပါ');
+            }
+            final row = Map<String, dynamic>.from(decoded);
+            final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
+            if (cloudId.isEmpty) throw StateError('Delete Cloud UUID မရှိပါ');
+
+            if (table == 'suppliers') {
+              // The deployed suppliers table has no deleted_at column.
+              // Hard-delete only when no Cloud stock/purchase record still
+              // references this supplier; otherwise retain the queue as failed.
+              final batchRefs = await client.from('batches').select('id')
+                  .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
+              final purchaseRefs = await client.from('purchase_headers').select('id')
+                  .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
+              if (batchRefs.isNotEmpty || purchaseRefs.isNotEmpty) {
+                throw StateError('Cloud မှာ ဒီ Supplier ကို အသုံးပြုထားသော ဝယ်ယူမှု/Stock မှတ်တမ်းရှိနေသေးသည်။');
+              }
+              await client.from('suppliers').delete()
+                  .eq('id', cloudId).eq('pharmacy_id', pharmacyId);
+            } else {
+              final deletedAt = (row['deleted_at'] ?? DateTime.now().toUtc().toIso8601String()).toString();
+              await client.from(table).update({
+                'deleted_at': deletedAt,
+                'updated_at': row['sync_updated_at'] ?? deletedAt,
+              }).eq('id', cloudId).eq('pharmacy_id', pharmacyId);
+            }
+            await db.transaction((txn) async {
+              await txn.update('sync_outbox', {
+                'status': 'synced', 'last_error': null,
+              }, where: 'id = ?', whereArgs: [outboxId]);
+              await txn.update(table, {'sync_status': 'synced'},
+                  where: 'cloud_uuid = ?', whereArgs: [cloudId]);
+            });
+            sent++;
+          } catch (e) {
+            failed++;
+            await db.update('sync_outbox', {
+              'status': 'failed',
+              'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1,
+              'last_error': e.toString(),
+            }, where: 'id = ?', whereArgs: [outboxId]);
+          }
+          continue;
+        }
+        if (operation != 'upsert') {
           deferred++;
           continue;
         }
