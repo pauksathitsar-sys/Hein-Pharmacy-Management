@@ -385,18 +385,24 @@ class AndroidOutboxSyncService {
               final supplierName = (row['name'] ?? '').toString().trim();
               final batchIdRefs = await client.from('batches').select('id')
                   .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
-              final batchNameRefs = supplierName.isEmpty ? <dynamic>[] :
-                  await client.from('batches').select('id')
+              var batchNameReferenced = false;
+              if (supplierName.isNotEmpty) {
+                final refs = await client.from('batches').select('id')
                     .eq('pharmacy_id', pharmacyId)
                     .eq('supplier_name_snapshot', supplierName).limit(1);
+                batchNameReferenced = refs.isNotEmpty;
+              }
               final purchaseIdRefs = await client.from('purchase_headers').select('id')
                   .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
-              final purchaseNameRefs = supplierName.isEmpty ? <dynamic>[] :
-                  await client.from('purchase_headers').select('id')
+              var purchaseNameReferenced = false;
+              if (supplierName.isNotEmpty) {
+                final refs = await client.from('purchase_headers').select('id')
                     .eq('pharmacy_id', pharmacyId)
                     .eq('supplier_name_snapshot', supplierName).limit(1);
-              if (batchIdRefs.isNotEmpty || batchNameRefs.isNotEmpty ||
-                  purchaseIdRefs.isNotEmpty || purchaseNameRefs.isNotEmpty) {
+                purchaseNameReferenced = refs.isNotEmpty;
+              }
+              if (batchIdRefs.isNotEmpty || batchNameReferenced ||
+                  purchaseIdRefs.isNotEmpty || purchaseNameReferenced) {
                 throw StateError('Cloud မှာ ဒီ Supplier ကို အသုံးပြုထားသော ဝယ်ယူမှု/Stock မှတ်တမ်းရှိနေသေးသည်။');
               }
               await client.from('suppliers').delete()
