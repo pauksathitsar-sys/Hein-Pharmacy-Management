@@ -308,7 +308,7 @@ class _AccountScreenState extends State<_AccountScreen> {
             padding: const EdgeInsets.all(24),
             shrinkWrap: true,
             children: [
-              const Icon(Icons.cloud_sync_outlined, size: 64, color: Color(0xFF185447)),
+              const Icon(Icons.cloud_sync_outlined, size: 64, color: Color(0xFF087F83)),
               const SizedBox(height: 14),
               const Text('ဖုန်းများနှင့် ကွန်ပျူတာ ချိတ်ဆက်ရန်', textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
