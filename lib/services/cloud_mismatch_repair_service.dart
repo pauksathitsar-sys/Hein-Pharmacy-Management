@@ -73,11 +73,16 @@ class CloudMismatchRepairService {
         for(final item in items){
           final batchId=item['batch_id'];
           if(batchId!=null){
-            final refs=await txn.rawQuery('SELECT (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) AS sales,(SELECT COUNT(*) FROM stock_movements WHERE batch_id=?) AS moves,(SELECT COALESCE(qty,0) AS qty FROM batches WHERE id=?) AS qty',[batchId,batchId,batchId]);
-            if(refs.isNotEmpty && (((refs.first['sales'] as num).toInt()+ (refs.first['moves'] as num).toInt())>0 || ((refs.first['qty'] as num?)?.toDouble()??0)>0)){
-              throw StateError('ဒီအဝယ်ဘောင်ချာမှ Batch တစ်ခုကို အရောင်း/Stock လှုပ်ရှားမှု သို့မဟုတ် လက်ကျန်ရှိနေသေးသောကြောင့် မဖျက်နိုင်ပါ။ အရင် Stock ကို စစ်ဆေးပါ။');
+            final otherPurchases = Sqflite.firstIntValue(await txn.rawQuery(
+              'SELECT COUNT(*) FROM purchase_items WHERE batch_id=? AND id<>?',
+              [batchId, item['id']])) ?? 0;
+            if (otherPurchases == 0) {
+              final refs=await txn.rawQuery('SELECT (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) AS sales,(SELECT COUNT(*) FROM stock_movements WHERE batch_id=?) AS moves,(SELECT COALESCE(qty,0) FROM batches WHERE id=?) AS qty',[batchId,batchId,batchId]);
+              if(refs.isNotEmpty && (((refs.first['sales'] as num).toInt()+ (refs.first['moves'] as num).toInt())>0 || ((refs.first['qty'] as num?)?.toDouble()??0)>0)){
+                throw StateError('ဒီအဝယ်ဘောင်ချာမှ Batch တစ်ခုကို အရောင်း/Stock လှုပ်ရှားမှု သို့မဟုတ် လက်ကျန်ရှိနေသေးသောကြောင့် မဖျက်နိုင်ပါ။ အရင် Stock ကို စစ်ဆေးပါ။');
+              }
+              await txn.delete('batches',where:'id=?',whereArgs:[batchId]);
             }
-            await txn.delete('batches',where:'id=?',whereArgs:[batchId]);
           }
         }
         await txn.delete('purchase_items',where:'purchase_id=?',whereArgs:[id]);
