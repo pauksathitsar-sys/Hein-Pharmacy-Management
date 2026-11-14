@@ -451,6 +451,8 @@ class AndroidOutboxSyncService {
               'note': row['note'],
               'created_at': row['created_at'],
               'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              'deleted_at': row['deleted_at'],
+              'version': row['sync_version'] ?? 1,
             });
           } else if (table == 'products') {
             final name = (row['name'] ?? '').toString().trim();
