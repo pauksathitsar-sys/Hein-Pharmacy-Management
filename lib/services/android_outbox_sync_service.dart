@@ -382,10 +382,13 @@ class AndroidOutboxSyncService {
               // The deployed suppliers table has no deleted_at column.
               // Hard-delete only when no Cloud stock/purchase record still
               // references this supplier; otherwise retain the queue as failed.
+              final supplierName = (row['name'] ?? '').toString().trim();
               final batchRefs = await client.from('batches').select('id')
-                  .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
+                  .eq('pharmacy_id', pharmacyId).or(
+                    'supplier_id.eq.$cloudId,supplier_name_snapshot.eq.$supplierName').limit(1);
               final purchaseRefs = await client.from('purchase_headers').select('id')
-                  .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
+                  .eq('pharmacy_id', pharmacyId).or(
+                    'supplier_id.eq.$cloudId,supplier_name_snapshot.eq.$supplierName').limit(1);
               if (batchRefs.isNotEmpty || purchaseRefs.isNotEmpty) {
                 throw StateError('Cloud မှာ ဒီ Supplier ကို အသုံးပြုထားသော ဝယ်ယူမှု/Stock မှတ်တမ်းရှိနေသေးသည်။');
               }
