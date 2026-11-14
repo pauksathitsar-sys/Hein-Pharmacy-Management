@@ -35,48 +35,70 @@ jobs:
           printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: flutter create --platforms=android --project-name hein_pharmacy_management --org com.example .
-      - name: Install Hein pharmacy adaptive launcher icon
+      - name: Install Hein pharmacy launcher icons (adaptive + legacy)
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
-
+          from PIL import Image, ImageDraw
+          
           root = Path("android/app/src/main")
           res = root / "res"
+          # Android adaptive icon foreground (safe-zone centered) and gradient background.
           (res / "drawable").mkdir(parents=True, exist_ok=True)
           (res / "mipmap-anydpi-v26").mkdir(parents=True, exist_ok=True)
-
           (res / "drawable/ic_hein_launcher_background.xml").write_text("""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#9AF0A5" android:centerColor="#4DD6C7" android:endColor="#32B9E8" android:angle="135" />
-          </shape>
-          """)
+            <gradient android:startColor="#9AF0A5" android:centerColor="#4DD6C7" android:endColor="#32B9E8" android:angle="135" />
+          </shape>""")
           (res / "drawable/ic_hein_launcher_foreground.xml").write_text("""<vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-              <path android:pathData="M42,16 L66,16 Q72,16 72,22 L72,42 L88,42 Q94,42 94,48 L94,60 Q94,66 88,66 L72,66 L72,86 Q72,92 66,92 L42,92 Q36,92 36,86 L36,66 L20,66 Q14,66 14,60 L14,48 Q14,42 20,42 L36,42 L36,22 Q36,16 42,16 Z"
-                  android:fillColor="#00000000" android:strokeColor="#087F83" android:strokeWidth="4.2" android:strokeLineJoin="round" />
-              <path android:pathData="M43,57 L57,39 Q62,33 69,38 Q75,43 70,50 L56,68 Q51,74 44,69 Q38,64 43,57 Z"
-                  android:fillColor="#39BFE0" android:strokeColor="#075B68" android:strokeWidth="2.2" />
-              <path android:pathData="M43,57 L56,68 L49,77 Q44,82 38,77 Q33,72 38,66 Z"
-                  android:fillColor="#FFFFFF" android:strokeColor="#075B68" android:strokeWidth="2.2" />
-              <path android:pathData="M47,73 Q61,56 79,55 Q78,75 62,82 Q50,87 42,82 Q42,77 47,73 Z"
-                  android:fillColor="#8DE6A5" android:strokeColor="#087F83" android:strokeWidth="2.2" />
-              <path android:pathData="M48,79 Q58,72 70,62" android:fillColor="#00000000" android:strokeColor="#087F83" android:strokeWidth="1.8" android:strokeLineCap="round" />
-          </vector>
-          """)
-          (res / "mipmap-anydpi-v26/ic_launcher.xml").write_text("""<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_hein_launcher_background" />
-              <foreground android:drawable="@drawable/ic_hein_launcher_foreground" />
-          </adaptive-icon>
-          """)
+            android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:pathData="M42,17 L66,17 Q72,17 72,23 L72,42 L87,42 Q93,42 93,48 L93,60 Q93,66 87,66 L72,66 L72,85 Q72,91 66,91 L42,91 Q36,91 36,85 L36,66 L21,66 Q15,66 15,60 L15,48 Q15,42 21,42 L36,42 L36,23 Q36,17 42,17 Z"
+              android:fillColor="#FFFFFF" />
+            <path android:pathData="M45,54 L54,63 L73,43" android:fillColor="#00000000" android:strokeColor="#087F83" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+          </vector>""")
+          adaptive = """<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@drawable/ic_hein_launcher_background" />
+            <foreground android:drawable="@drawable/ic_hein_launcher_foreground" />
+          </adaptive-icon>"""
+          (res / "mipmap-anydpi-v26/ic_launcher.xml").write_text(adaptive)
+          (res / "mipmap-anydpi-v26/ic_launcher_round.xml").write_text(adaptive)
+          
+          # Legacy launcher PNGs are required by older launchers and some OEM launchers.
+          sizes = {"mdpi":48, "hdpi":72, "xhdpi":96, "xxhdpi":144, "xxxhdpi":192}
+          for density, size in sizes.items():
+            folder = res / f"mipmap-{density}"
+            folder.mkdir(parents=True, exist_ok=True)
+            im = Image.new("RGB", (size, size))
+            px = im.load()
+            c1, c2, c3 = (154,240,165), (77,214,199), (50,185,232)
+            for y in range(size):
+              for x in range(size):
+                t = (x+y)/(2*(size-1))
+                if t < .5:
+                  u=t*2; a,b=c1,c2
+                else:
+                  u=(t-.5)*2; a,b=c2,c3
+                px[x,y]=tuple(round(a[i]*(1-u)+b[i]*u) for i in range(3))
+            d=ImageDraw.Draw(im)
+            margin=size*.22
+            left=margin; top=margin; right=size-margin; bottom=size-margin
+            width=max(2,int(size*.10))
+            # Bold white medical cross, dark-teal check mark.
+            d.rounded_rectangle((left+size*.22,top,right-size*.22,bottom),radius=int(size*.06),fill="white")
+            d.rounded_rectangle((left,top+size*.22,right,bottom-size*.22),radius=int(size*.06),fill="white")
+            d.line([(size*.39,size*.52),(size*.48,size*.61),(size*.66,size*.40)],fill="#087F83",width=width,joint="curve")
+            im.save(folder/"ic_launcher.png")
+            im.save(folder/"ic_launcher_round.png")
+          
           manifest = root / "AndroidManifest.xml"
-          if not manifest.exists():
-              raise SystemExit("AndroidManifest.xml was not generated")
           text = manifest.read_text()
-          text, count = re.subn(r'android:icon="[^"]+"', 'android:icon="@mipmap/ic_launcher"', text, count=1)
-          if count == 0:
-              text = text.replace("<application", '<application android:icon="@mipmap/ic_launcher"', 1)
+          text = re.sub(r'android:icon="[^"]+"', 'android:icon="@mipmap/ic_launcher"', text, count=1)
+          if 'android:roundIcon=' in text:
+            text = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@mipmap/ic_launcher_round"', text, count=1)
+          else:
+            text = text.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"', 1)
           manifest.write_text(text)
-          print("Installed adaptive launcher icon and updated AndroidManifest.xml")
+          print("Installed adaptive XML and all five legacy PNG launcher densities.")
           PY
       - name: Set Android compile SDK 36
         run: |
