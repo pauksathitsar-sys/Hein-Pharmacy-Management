@@ -1,130 +1,105 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-
 import '../database/database_helper.dart';
 
-/// Lists and removes one explicitly selected row from a Local/Cloud mismatch.
-/// Only allow-listed pharmacy tables are addressable from this service.
 class CloudMismatchRepairService {
   CloudMismatchRepairService._();
   static final instance = CloudMismatchRepairService._();
+  static const tables = <String>['suppliers','products','product_barcodes','batches','purchase_headers','purchase_items','sales','sale_items','expenses','stock_movements','stock_adjustments'];
+  static const labels = <String,String>{'suppliers':'Supplier','products':'ဆေး Master','product_barcodes':'Barcode','batches':'Stock Batch','purchase_headers':'အဝယ်ဘောင်ချာ','purchase_items':'အဝယ်အသေးစိတ်','sales':'အရောင်းဘောင်ချာ','sale_items':'အရောင်းအသေးစိတ်','expenses':'အသုံးစရိတ်','stock_movements':'Stock Movement','stock_adjustments':'Stock Adjustment'};
 
-  static const tables = <String>[
-    'suppliers', 'products', 'product_barcodes', 'batches',
-    'purchase_headers', 'purchase_items', 'sales', 'sale_items',
-    'expenses', 'stock_movements', 'stock_adjustments',
-  ];
-
-  static const labels = <String, String>{
-    'suppliers': 'Supplier', 'products': 'ဆေး Master',
-    'product_barcodes': 'Barcode', 'batches': 'Stock Batch',
-    'purchase_headers': 'အဝယ်ဘောင်ချာ', 'purchase_items': 'အဝယ်အသေးစိတ်',
-    'sales': 'အရောင်းဘောင်ချာ', 'sale_items': 'အရောင်းအသေးစိတ်',
-    'expenses': 'အသုံးစရိတ်', 'stock_movements': 'Stock Movement',
-    'stock_adjustments': 'Stock Adjustment',
-  };
-
-  Future<Map<String, dynamic>> _context() async {
-    final client = Supabase.instance.client;
-    final user = client.auth.currentUser;
-    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
-    final db = await DatabaseHelper.instance.database;
-    final rows = await db.query('sync_state',
-      where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
-    final state = <String, String>{};
-    for (final row in rows) {
-      state[row['key'].toString()] = (row['value'] ?? '').toString();
-    }
-    final pharmacyId = state['pharmacy_id'] ?? '';
-    final deviceId = state['device_uuid'] ?? '';
-    if (pharmacyId.isEmpty || deviceId.isEmpty) {
-      throw StateError('Pharmacy ID / Device ID မပြည့်စုံပါ');
-    }
-    final member = await client.from('pharmacy_members').select('role,active')
-      .eq('pharmacy_id', pharmacyId).eq('user_id', user.id)
-      .eq('active', true).maybeSingle();
-    if (member == null || member['role'] != 'owner') {
-      throw StateError('Data များဖျက်ရန် ဆိုင်ပိုင်ရှင် Owner သာ ခွင့်ပြုပါသည်');
-    }
-    final device = await client.from('devices').select('id')
-      .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
-      .eq('user_id', user.id).maybeSingle();
-    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
-    return {'client': client, 'db': db, 'pharmacy_id': pharmacyId};
+  Future<Map<String,dynamic>> _context() async {
+    final client=Supabase.instance.client, user=Supabase.instance.client.auth.currentUser;
+    if(user==null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db=await DatabaseHelper.instance.database;
+    final rows=await db.query('sync_state',where:'key IN (?, ?)',whereArgs:['pharmacy_id','device_uuid']);
+    final state=<String,String>{for(final r in rows) r['key'].toString():(r['value']??'').toString()};
+    final pharmacyId=state['pharmacy_id']??'', deviceId=state['device_uuid']??'';
+    if(pharmacyId.isEmpty||deviceId.isEmpty) throw StateError('Pharmacy ID / Device ID မပြည့်စုံပါ');
+    final member=await client.from('pharmacy_members').select('role,active').eq('pharmacy_id',pharmacyId).eq('user_id',user.id).eq('active',true).maybeSingle();
+    if(member==null||member['role']!='owner') throw StateError('Data များဖျက်ရန် ဆိုင်ပိုင်ရှင် Owner သာ ခွင့်ပြုပါသည်');
+    final device=await client.from('devices').select('id').eq('id',deviceId).eq('pharmacy_id',pharmacyId).eq('user_id',user.id).maybeSingle();
+    if(device==null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+    return {'client':client,'db':db,'pharmacy_id':pharmacyId};
   }
 
-  Future<List<Map<String, dynamic>>> mismatchRows(
-    String table, String kind,
-  ) async {
-    if (!tables.contains(table)) throw ArgumentError('Unknown table');
-    if (!['local_only', 'cloud_only', 'missing_uuid'].contains(kind)) {
-      throw ArgumentError('Unknown mismatch type');
-    }
-    final ctx = await _context();
-    final db = ctx['db'] as Database;
-    final client = ctx['client'] as SupabaseClient;
-    final pharmacyId = ctx['pharmacy_id'] as String;
-    final localRows = await db.query(table);
-    final localIds = localRows.map((r) => (r['cloud_uuid'] ?? '').toString())
-      .where((v) => v.isNotEmpty).toSet();
-    final cloudRows = <Map<String, dynamic>>[];
-    var offset = 0;
-    const pageSize = 500;
-    while (true) {
-      final page = await client.from(table).select('*')
-        .eq('pharmacy_id', pharmacyId).order('id')
-        .range(offset, offset + pageSize - 1);
-      cloudRows.addAll(page.map((r) => Map<String, dynamic>.from(r)));
-      if (page.length < pageSize) break;
-      offset += pageSize;
-    }
-    if (kind == 'missing_uuid') {
-      return localRows.where((r) => (r['cloud_uuid'] ?? '').toString().trim().isEmpty)
-        .map((r) => Map<String, dynamic>.from(r)).toList();
-    }
-    if (kind == 'local_only') {
-      return localRows.where((r) {
-        final id = (r['cloud_uuid'] ?? '').toString().trim();
-        return id.isNotEmpty && !cloudRows.any((c) => c['id']?.toString() == id);
-      }).map((r) => Map<String, dynamic>.from(r)).toList();
-    }
-    return cloudRows.where((r) => !localIds.contains((r['id'] ?? '').toString()))
-      .map((r) => Map<String, dynamic>.from(r)).toList();
+  Future<List<Map<String,dynamic>>> mismatchRows(String table,String kind) async {
+    if(!tables.contains(table)||!['local_only','cloud_only','missing_uuid'].contains(kind)) throw ArgumentError('Invalid mismatch selection');
+    final x=await _context(), db=x['db'] as Database, client=x['client'] as SupabaseClient, pharmacy=x['pharmacy_id'] as String;
+    final local=await db.query(table);
+    final localIds=local.map((r)=>(r['cloud_uuid']??'').toString()).where((v)=>v.isNotEmpty).toSet();
+    final cloud=<Map<String,dynamic>>[]; var offset=0;
+    while(true){final page=await client.from(table).select('*').eq('pharmacy_id',pharmacy).order('id').range(offset,offset+499); cloud.addAll(page.map((r)=>Map<String,dynamic>.from(r))); if(page.length<500) break; offset+=500;}
+    if(kind=='missing_uuid') return local.where((r)=>(r['cloud_uuid']??'').toString().trim().isEmpty).map((r)=>Map<String,dynamic>.from(r)).toList();
+    if(kind=='local_only') return local.where((r){final id=(r['cloud_uuid']??'').toString().trim();return id.isNotEmpty&&!cloud.any((c)=>c['id']?.toString()==id);}).map((r)=>Map<String,dynamic>.from(r)).toList();
+    return cloud.where((r)=>!localIds.contains((r['id']??'').toString())).toList();
   }
 
-  Future<void> deleteLocal(String table, int localId, {String? cloudUuid}) async {
-    if (!tables.contains(table)) throw ArgumentError('Unknown table');
-    final ctx = await _context();
-    final db = ctx['db'] as Database;
-    final rows = await db.query(table, where: 'id=?', whereArgs: [localId], limit: 1);
-    if (rows.isEmpty) throw StateError('Local မှတ်တမ်းကို မတွေ့တော့ပါ။ ပြန်စစ်ပါ။');
-    final uuid = (rows.first['cloud_uuid'] ?? '').toString();
-    if (cloudUuid != null && uuid != cloudUuid) {
-      throw StateError('မှတ်တမ်း ပြောင်းလဲသွားပါသည်။ စာရင်းကို ပြန်ဖွင့်ပါ။');
-    }
-    if (uuid.isNotEmpty) {
-      final queued = Sqflite.firstIntValue(await db.rawQuery(
-        "SELECT COUNT(*) FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN ('pending','failed','in_progress','conflict')",
-        [table, uuid])) ?? 0;
-      if (queued > 0) throw StateError('ဒီမှတ်တမ်းတွင် Sync Queue / Conflict ရှိနေသောကြောင့် အရင်ဖြေရှင်းပါ။');
-    }
+  Future<Map<String,int>> localDependencies(String table,int id) async {
+    final x=await _context(), db=x['db'] as Database;
+    Future<int> count(String sql,List<Object?> args) async => Sqflite.firstIntValue(await db.rawQuery(sql,args))??0;
+    if(table=='purchase_headers') return {
+      'အဝယ်အသေးစိတ်':await count('SELECT COUNT(*) FROM purchase_items WHERE purchase_id=?',[id]),
+    };
+    if(table=='products') return {
+      'Stock Batch':await count('SELECT COUNT(*) FROM batches WHERE product_id=?',[id]),
+      'အဝယ်မှတ်တမ်း':await count('SELECT COUNT(*) FROM purchase_items WHERE product_id=?',[id]),
+      'အရောင်းမှတ်တမ်း':await count('SELECT COUNT(*) FROM sale_items WHERE product_id=?',[id]),
+      'Stock Movement':await count('SELECT COUNT(*) FROM stock_movements WHERE product_id=?',[id]),
+      'Stock Adjustment':await count('SELECT COUNT(*) FROM stock_adjustments WHERE product_id=?',[id]),
+    };
+    if(table=='batches') return {
+      'အဝယ်မှတ်တမ်း':await count('SELECT COUNT(*) FROM purchase_items WHERE batch_id=?',[id]),
+      'အရောင်းမှတ်တမ်း':await count('SELECT COUNT(*) FROM sale_items WHERE batch_id=?',[id]),
+      'Stock Movement':await count('SELECT COUNT(*) FROM stock_movements WHERE batch_id=?',[id]),
+    };
+    return {};
+  }
+
+  Future<void> deleteLocal(String table,int id,{String? cloudUuid}) async {
+    if(!tables.contains(table)) throw ArgumentError('Unknown table');
+    final x=await _context(), db=x['db'] as Database;
     await db.transaction((txn) async {
-      final changed = await txn.delete(table, where: 'id=?', whereArgs: [localId]);
-      if (changed != 1) throw StateError('Local မှတ်တမ်းကို ဖျက်မရပါ။');
+      final found=await txn.query(table,where:'id=?',whereArgs:[id],limit:1);
+      if(found.isEmpty) throw StateError('Local မှတ်တမ်း မတွေ့ပါ။ ပြန်စစ်ပါ။');
+      final row=found.first, uuid=(row['cloud_uuid']??'').toString();
+      if(cloudUuid!=null&&uuid!=cloudUuid) throw StateError('မှတ်တမ်း ပြောင်းလဲသွားပါသည်။ စာရင်းကို ပြန်ဖွင့်ပါ။');
+      if(uuid.isNotEmpty){
+        final q=Sqflite.firstIntValue(await txn.rawQuery("SELECT COUNT(*) FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN ('pending','failed','in_progress','conflict')",[table,uuid]))??0;
+        if(q>0) throw StateError('Sync Queue / Conflict ရှိနေသောကြောင့် အရင်ဖြေရှင်းပါ။');
+      }
+      if(table=='purchase_headers'){
+        final items=await txn.query('purchase_items',where:'purchase_id=?',whereArgs:[id]);
+        for(final item in items){
+          final batchId=item['batch_id'];
+          if(batchId!=null){
+            final refs=await txn.rawQuery('SELECT (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) AS sales,(SELECT COUNT(*) FROM stock_movements WHERE batch_id=?) AS moves,(SELECT COALESCE(qty,0) AS qty FROM batches WHERE id=?) AS qty',[batchId,batchId,batchId]);
+            if(refs.isNotEmpty && (((refs.first['sales'] as num).toInt()+ (refs.first['moves'] as num).toInt())>0 || ((refs.first['qty'] as num?)?.toDouble()??0)>0)){
+              throw StateError('ဒီအဝယ်ဘောင်ချာမှ Batch တစ်ခုကို အရောင်း/Stock လှုပ်ရှားမှု သို့မဟုတ် လက်ကျန်ရှိနေသေးသောကြောင့် မဖျက်နိုင်ပါ။ အရင် Stock ကို စစ်ဆေးပါ။');
+            }
+            await txn.delete('batches',where:'id=?',whereArgs:[batchId]);
+          }
+        }
+        await txn.delete('purchase_items',where:'purchase_id=?',whereArgs:[id]);
+      } else if(table=='products'){
+        final deps=await txn.rawQuery('SELECT (SELECT COUNT(*) FROM sale_items WHERE product_id=?) AS sales,(SELECT COUNT(*) FROM stock_movements WHERE product_id=?) AS moves,(SELECT COUNT(*) FROM stock_adjustments WHERE product_id=?) AS adjustments,(SELECT COALESCE(SUM(qty),0) FROM batches WHERE product_id=?) AS qty',[id,id,id,id]);
+        final d=deps.first;
+        if(((d['sales'] as num).toInt()+(d['moves'] as num).toInt()+(d['adjustments'] as num).toInt())>0 || ((d['qty'] as num).toDouble()>0)) throw StateError('ဒီဆေးမှာ အရောင်း/Stock Movement/Adjustment မှတ်တမ်း သို့မဟုတ် လက်ကျန်ရှိနေသေးသည်။ မှတ်တမ်းများကို မပျက်စီးစေရန် မဖျက်ပေးနိုင်ပါ။ အရင်ဆုံး သက်ဆိုင်ရာ Batch နှင့် အဝယ်မှတ်တမ်းများကို စစ်ဆေးပါ။');
+        final batches=await txn.query('batches',columns:['id'],where:'product_id=?',whereArgs:[id]);
+        for(final b in batches){final bid=b['id']; final used=Sqflite.firstIntValue(await txn.rawQuery('SELECT (SELECT COUNT(*) FROM purchase_items WHERE batch_id=?) + (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) + (SELECT COUNT(*) FROM stock_movements WHERE batch_id=?)',[bid,bid,bid]))??0; if(used>0) throw StateError('ဆေး၏ Batch ကို Transaction မှတ်တမ်းက အသုံးပြုထားသေးသည်။');}
+        await txn.delete('purchase_items',where:'product_id=?',whereArgs:[id]);
+        await txn.delete('batches',where:'product_id=?',whereArgs:[id]);
+        await txn.delete('product_barcodes',where:'product_id=?',whereArgs:[id]);
+      }
+      final changed=await txn.delete(table,where:'id=?',whereArgs:[id]);
+      if(changed!=1) throw StateError('ဖျက်ခြင်း မအောင်မြင်ပါ။');
     });
   }
 
-  Future<void> deleteCloud(String table, String cloudId) async {
-    if (!tables.contains(table) || cloudId.trim().isEmpty) {
-      throw ArgumentError('Invalid Cloud record');
-    }
-    final ctx = await _context();
-    final client = ctx['client'] as SupabaseClient;
-    final pharmacyId = ctx['pharmacy_id'] as String;
-    final result = await client.from(table).delete()
-      .eq('id', cloudId).eq('pharmacy_id', pharmacyId).select('id');
-    if (result.isEmpty) {
-      throw StateError('Cloud မှတ်တမ်းကို မတွေ့ပါ သို့မဟုတ် ဖျက်ခွင့်မရှိပါ။ ပြန်စစ်ပါ။');
-    }
+  Future<void> deleteCloud(String table,String cloudId) async {
+    if(!tables.contains(table)||cloudId.trim().isEmpty) throw ArgumentError('Invalid Cloud record');
+    final x=await _context(), client=x['client'] as SupabaseClient, pharmacy=x['pharmacy_id'] as String;
+    final result=await client.from(table).delete().eq('id',cloudId).eq('pharmacy_id',pharmacy).select('id');
+    if(result.isEmpty) throw StateError('Cloud မှတ်တမ်းကို မတွေ့ပါ သို့မဟုတ် ဆက်စပ်မှတ်တမ်းရှိခြင်းကြောင့် ဖျက်မရပါ။');
   }
 }
