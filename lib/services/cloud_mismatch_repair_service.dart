@@ -82,7 +82,7 @@ class CloudMismatchRepairService {
         // this Local-only row for deletion, discard only its stale queued
         // upsert/delete attempts and their conflict detail. Never touch other
         // entities or any successful/synced operations.
-        await txn.delete('sync_conflicts',where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\'))',[table,uuid]);
+        await txn.delete('sync_conflicts',where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\'))',whereArgs:[table,uuid]);
         await txn.delete('sync_outbox',where:'entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\')',[table,uuid]);
       }
       if(table=='purchase_headers'){
