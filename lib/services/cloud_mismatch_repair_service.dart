@@ -55,7 +55,10 @@ class CloudMismatchRepairService {
       for (final row in local) {
         final uuid=(row['cloud_uuid']??'').toString().trim();
         if(uuid.isEmpty) continue;
-        final remote=cloud.where((c)=>(c['id']??'').toString()==uuid).firstOrNull;
+        Map<String,dynamic>? remote;
+        for(final candidate in cloud) {
+          if((candidate['id']??'').toString()==uuid) { remote=candidate; break; }
+        }
         if(remote==null) continue;
         final differences=<String,Map<String,String>>{};
         for(final field in fields[table]!.entries) {
