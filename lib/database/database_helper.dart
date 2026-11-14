@@ -381,9 +381,9 @@ class DatabaseHelper {
       SELECT p.id,p.name,p.barcode,
         (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
         COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price
-      FROM products p LEFT JOIN batches b ON b.product_id=p.id
-      WHERE p.deleted_at IS NULL AND (p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?)
-        OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode LIKE ?)
+      FROM products p LEFT JOIN batches b ON b.product_id=p.id AND b.deleted_at IS NULL
+      WHERE p.deleted_at IS NULL AND (p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?
+        OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode LIKE ?))
       GROUP BY p.id ORDER BY p.name
     """, ['%$q%', '%$q%', '%$q%']);
   }
