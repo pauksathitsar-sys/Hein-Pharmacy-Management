@@ -2,20 +2,21 @@ import 'package:flutter/material.dart';
 import '../services/cloud_mismatch_repair_service.dart';
 
 class CloudMismatchRepairScreen extends StatefulWidget {
-  const CloudMismatchRepairScreen({super.key});
+  final String? initialTable;
+  const CloudMismatchRepairScreen({super.key, this.initialTable});
   @override
   State<CloudMismatchRepairScreen> createState() => _CloudMismatchRepairScreenState();
 }
 
 class _CloudMismatchRepairScreenState extends State<CloudMismatchRepairScreen> {
-  String table = CloudMismatchRepairService.tables.first;
+  late String table;
   String kind = 'local_only';
   bool loading = false;
   String? error;
   List<Map<String, dynamic>> rows = [];
 
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); table = CloudMismatchRepairService.tables.contains(widget.initialTable) ? widget.initialTable! : CloudMismatchRepairService.tables.first; _load(); }
 
   Future<void> _load() async {
     setState(() { loading = true; error = null; });
