@@ -44,6 +44,17 @@ class _CloudMismatchRepairScreenState extends State<CloudMismatchRepairScreen> {
 
   Future<void> _delete(Map<String, dynamic> row) async {
     final isCloud = kind == 'cloud_only';
+    Map<String, int> dependencies = {};
+    if (!isCloud) {
+      try {
+        dependencies = await CloudMismatchRepairService.instance.localDependencies(
+          table, (row['id'] as num).toInt());
+      } catch (_) {}
+    }
+    final dependencyText = dependencies.entries
+        .where((e) => e.value > 0)
+        .map((e) => '${e.key}: ${e.value}')
+        .join(' • ');
     final title = isCloud ? 'Cloud မှတ်တမ်းဖျက်မည်' : 'ဒီဖုန်းမှတ်တမ်းဖျက်မည်';
     final confirm = await showDialog<bool>(
       context: context,
@@ -51,7 +62,9 @@ class _CloudMismatchRepairScreenState extends State<CloudMismatchRepairScreen> {
         title: Text(title),
         content: Text('${CloudMismatchRepairService.labels[table] ?? table}\n${_summary(row)}\n\n'
           '${isCloud ? 'Cloud မှာသာရှိသော ဒီမှတ်တမ်းတစ်ခုတည်း' : 'ဒီဖုန်း Local မှာရှိသော ဒီမှတ်တမ်းတစ်ခုတည်း'} ကိုသာ ဖျက်ပါမည်။ '
-          'ဆက်စပ်မှတ်တမ်းရှိပါက Database က ဖျက်ခြင်းကို တားဆီးနိုင်ပါသည်။ ပြန်မရနိုင်သောလုပ်ဆောင်ချက်ဖြစ်သည်။'),
+          '${dependencyText.isEmpty ? 'ဆက်စပ်မှတ်တမ်း မတွေ့ပါ။' : 'ဆက်စပ်စာရင်း — $dependencyText'}\\n'
+          '${table == 'products' ? 'ဆေးကိုဖျက်ရာတွင် အရောင်း/Stock History သို့မဟုတ် လက်ကျန်ရှိပါက ဖျက်ခြင်းကို တားမြစ်ပါမည်။ အရောင်းမှတ်တမ်းကို မဖျက်ပါ။' : table == 'purchase_headers' ? 'အဝယ်အသေးစိတ်နှင့် လက်ကျန်မရှိ၊ အရောင်း/Stock movement မချိတ်ထားသော Batch များကိုသာ အတူဖယ်ရှားပါမည်။' : 'ဆက်စပ်မှတ်တမ်း မလုံခြုံပါက ဖျက်ခြင်းကို တားမြစ်ပါမည်။'} '
+          'ပြန်မရနိုင်သောလုပ်ဆောင်ချက်ဖြစ်သည်။'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('မလုပ်တော့ပါ')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true),
