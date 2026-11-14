@@ -27,7 +27,9 @@ class CloudMismatchRepairService {
     if(!tables.contains(table)||!['local_only','cloud_only','missing_uuid','field_mismatch'].contains(kind)) throw ArgumentError('Invalid mismatch selection');
     final x=await _context(), db=x['db'] as Database, client=x['client'] as SupabaseClient, pharmacy=x['pharmacy_id'] as String;
     final local=await db.query(table);
-    final localIds=local.map((r)=>(r['cloud_uuid']??'').toString()).where((v)=>v.isNotEmpty).toSet();
+    final localIds=local.where((r) => !(table == 'suppliers' &&
+      (r['deleted_at'] ?? '').toString().trim().isNotEmpty))
+      .map((r)=>(r['cloud_uuid']??'').toString()).where((v)=>v.isNotEmpty).toSet();
     final cloud=<Map<String,dynamic>>[]; var offset=0;
     while(true){final page=await client.from(table).select('*').eq('pharmacy_id',pharmacy).order('id').range(offset,offset+499); cloud.addAll(page.map((r)=>Map<String,dynamic>.from(r))); if(page.length<500) break; offset+=500;}
     if(kind=='field_mismatch') {
@@ -65,9 +67,10 @@ class CloudMismatchRepairService {
           final lv=norm(row[field.key]), cv=norm(remote[field.value]);
           if(lv!=cv) differences[field.key]={'local':lv,'cloud':cv};
         }
-        if(remote.containsKey('deleted_at')) {
+        if(remote.containsKey('deleted_at') || table == 'suppliers') {
           final ld=(row['deleted_at']??'').toString().trim().isNotEmpty;
-          final cd=(remote['deleted_at']??'').toString().trim().isNotEmpty;
+          final cd=remote.containsKey('deleted_at') &&
+            (remote['deleted_at']??'').toString().trim().isNotEmpty;
           if(ld!=cd) differences['deleted_at']={'local':'$ld','cloud':'$cd'};
         }
         if(differences.isNotEmpty) {
