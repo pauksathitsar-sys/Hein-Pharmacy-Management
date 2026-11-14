@@ -50,8 +50,7 @@ class CloudMismatchRepairService {
         if (v == null) return '';
         if (v is num) return v.toDouble().toStringAsFixed(6);
         final text = v.toString().trim();
-        final number = num.tryParse(text);
-        return number == null ? text : number.toDouble().toStringAsFixed(6);
+        return text;
       }
       final mismatches = <Map<String,dynamic>>[];
       for (final row in local) {
