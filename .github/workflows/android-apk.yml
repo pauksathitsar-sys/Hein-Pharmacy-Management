@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   pull_request:
-    branches: [release-ready-full-app]
+    branches: [release-ready-full-app, staging/test-apk]
   push:
     branches: [android, cloud-sync, full-cloud-sync-phase1, release-ready-full-app, feat/full-sync-orchestrator]
 concurrency:
