@@ -58,9 +58,54 @@ class HeinPharmacyApp extends StatelessWidget {
         backgroundColor: Color(0xFFE8FFF7),
         indicatorColor: Color(0xFFC8F5E5),
       ),
+      cardTheme: CardThemeData(
+        color: const Color(0xFFFFFFFF),
+        surfaceTintColor: Colors.transparent,
+        elevation: 1,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        margin: const EdgeInsets.symmetric(vertical: 6),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: const Color(0xFFF5FFFC),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      ),
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: Color(0xFF075B68),
+        contentTextStyle: TextStyle(color: Colors.white),
+        behavior: SnackBarBehavior.floating,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF087F83),
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: const Color(0xFF087F83),
+          side: const BorderSide(color: Color(0xFF4DD6C7)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      ),
+      listTileTheme: const ListTileThemeData(
+        iconColor: Color(0xFF087F83),
+        textColor: Color(0xFF164C50),
+      ),
+      dividerTheme: const DividerThemeData(color: Color(0xFFD8F2EA)),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: const Color(0xFFF0FFFA),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFFD2EEE6)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFFD2EEE6)),
+        ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: const BorderSide(color: Color(0xFF16A6A6), width: 1.6),
@@ -113,7 +158,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       body: SafeArea(child: pages[tab]),
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFFE8FFF7),
-        indicatorColor: const Color(0xFFB8F0E5),
+        indicatorColor: const Color(0xFFC8F5E5),
         selectedIndex: tab,
         onDestinationSelected: (v) => setState(() { tab = v; if (v == 2) alertFilter = null; }),
         destinations: [
