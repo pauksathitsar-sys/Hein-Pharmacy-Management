@@ -83,7 +83,11 @@ class CloudMismatchRepairService {
       return mismatches;
     }
     if(kind=='missing_uuid') return local.where((r)=>(r['cloud_uuid']??'').toString().trim().isEmpty).map((r)=>Map<String,dynamic>.from(r)).toList();
-    if(kind=='local_only') return local.where((r){final id=(r['cloud_uuid']??'').toString().trim();return id.isNotEmpty&&!cloud.any((c)=>c['id']?.toString()==id);}).map((r)=>Map<String,dynamic>.from(r)).toList();
+    if(kind=='local_only') return local.where((r){
+      if(table=='suppliers' && (r['deleted_at']??'').toString().trim().isNotEmpty) return false;
+      final id=(r['cloud_uuid']??'').toString().trim();
+      return id.isNotEmpty&&!cloud.any((c)=>c['id']?.toString()==id);
+    }).map((r)=>Map<String,dynamic>.from(r)).toList();
     return cloud.where((r)=>!localIds.contains((r['id']??'').toString())).toList();
   }
 
