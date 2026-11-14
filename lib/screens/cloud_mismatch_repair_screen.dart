@@ -39,10 +39,17 @@ class _CloudMismatchRepairScreenState extends State<CloudMismatchRepairScreen> {
       }
       if (parts.length == 3) break;
     }
+    if (kind == 'field_mismatch') {
+      final diffs = row['_diff_fields'] as Map? ?? {};
+      final details = diffs.entries.map((e) =>
+        '${e.key}: Local=${e.value['local']} / Cloud=${e.value['cloud']}').join(' • ');
+      return '${parts.isEmpty ? 'ID: ${row['id']}' : parts.join(' • ')} — $details';
+    }
     return parts.isEmpty ? 'ID: ${row['id']}' : parts.join(' • ');
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {
+    if (kind == 'field_mismatch') return;
     final isCloud = kind == 'cloud_only';
     Map<String, int> dependencies = {};
     if (!isCloud) {
@@ -116,6 +123,7 @@ class _CloudMismatchRepairScreenState extends State<CloudMismatchRepairScreen> {
             ButtonSegment(value: 'local_only', label: Text('Local သာ')),
             ButtonSegment(value: 'cloud_only', label: Text('Cloud သာ')),
             ButtonSegment(value: 'missing_uuid', label: Text('UUID မရှိ')),
+            ButtonSegment(value: 'field_mismatch', label: Text('အချက်အလက်မတူ')),
           ],
           selected: {kind},
           onSelectionChanged: loading ? null : (v) { setState(() => kind = v.first); _load(); },
@@ -133,11 +141,13 @@ class _CloudMismatchRepairScreenState extends State<CloudMismatchRepairScreen> {
             title: Text(_summary(row), maxLines: 2, overflow: TextOverflow.ellipsis),
             subtitle: Text('ID: ${row['id']} • UUID: ${(row['cloud_uuid'] ?? row['id'] ?? '').toString()}'),
             isThreeLine: false,
-            trailing: IconButton(
-              tooltip: 'ဒီမှတ်တမ်းကို ဖျက်ရန်',
-              onPressed: () => _delete(row),
-              icon: const Icon(Icons.delete_outline, color: Colors.red),
-            ),
+            trailing: kind == 'field_mismatch'
+                ? const Icon(Icons.compare_arrows, color: Colors.orange)
+                : IconButton(
+                    tooltip: 'ဒီမှတ်တမ်းကို ဖျက်ရန်',
+                    onPressed: () => _delete(row),
+                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  ),
           ),
         )),
       ]),
