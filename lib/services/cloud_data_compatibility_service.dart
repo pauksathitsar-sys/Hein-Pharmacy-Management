@@ -3,7 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../database/database_helper.dart';
 
-/// Read-only identity preflight. It compares Cloud UUID sets, not just row counts.
+/// Read-only preflight for identity and business-field consistency.
 class CloudDataCompatibilityService {
   CloudDataCompatibilityService._();
   static final instance = CloudDataCompatibilityService._();
@@ -13,6 +13,31 @@ class CloudDataCompatibilityService {
     'purchase_headers', 'purchase_items', 'sales', 'sale_items',
     'expenses', 'stock_movements', 'stock_adjustments',
   ];
+
+  // Local field -> Cloud field. Foreign keys are excluded because local
+  // integer IDs must first be translated to Cloud UUIDs.
+  static const businessFields = <String, Map<String, String>>{
+    'suppliers': {'name':'name','phone':'phone','address':'address','note':'note'},
+    'products': {'name':'name','name_key':'name_key','barcode':'barcode','min_stock':'min_stock'},
+    'product_barcodes': {'barcode':'barcode','kind':'kind'},
+    'batches': {'qty':'qty','buying_cost':'buying_cost','selling_price':'selling_price','expiry_date':'expiry_date','supplier':'supplier_name_snapshot'},
+    'purchase_headers': {'total':'total','supplier':'supplier_name_snapshot'},
+    'purchase_items': {'qty':'qty','cost':'cost'},
+    'sales': {'receipt_number':'receipt_number','total':'total','profit':'profit'},
+    'sale_items': {'qty':'qty','unit_price':'unit_price','unit_cost':'unit_cost'},
+    'expenses': {'category':'category','amount':'amount','description':'description'},
+    'stock_movements': {'kind':'kind','qty':'qty'},
+    'stock_adjustments': {'system_qty':'system_qty','counted_qty':'counted_qty','difference':'difference','reason':'reason'},
+  };
+
+  String _normal(Object? value) {
+    if (value == null) return '';
+    if (value is num) return value.toDouble().toStringAsFixed(6);
+    final text = value.toString().trim();
+    final number = num.tryParse(text);
+    if (number != null) return number.toDouble().toStringAsFixed(6);
+    return text;
+  }
 
   Future<Map<String, dynamic>> check() async {
     final client = Supabase.instance.client;
@@ -38,31 +63,58 @@ class CloudDataCompatibilityService {
     final details = <String, Map<String, dynamic>>{};
     var allMatch = true;
     for (final table in tables) {
-      final localRows = await db.query(table, columns: ['cloud_uuid']);
-      final localIds = <String>{};
+      final localRows = await db.query(table);
+      final localById = <String, Map<String, Object?>>{};
       var missingUuid = 0;
       for (final row in localRows) {
         final id = (row['cloud_uuid'] ?? '').toString().trim();
-        if (id.isEmpty) { missingUuid++; } else { localIds.add(id); }
+        if (id.isEmpty) { missingUuid++; } else { localById[id] = row; }
       }
 
-      final cloudIds = <String>{};
+      final cloudById = <String, Map<String, dynamic>>{};
       var offset = 0;
       const pageSize = 500;
       while (true) {
-        final page = await client.from(table).select('id')
+        final page = await client.from(table).select('*')
           .eq('pharmacy_id', pharmacyId).order('id')
           .range(offset, offset + pageSize - 1);
         for (final row in page) {
           final id = (row['id'] ?? '').toString();
-          if (id.isNotEmpty) cloudIds.add(id);
+          if (id.isNotEmpty) cloudById[id] = Map<String, dynamic>.from(row);
         }
         if (page.length < pageSize) break;
         offset += pageSize;
       }
+      final localIds = localById.keys.toSet();
+      final cloudIds = cloudById.keys.toSet();
       final localOnly = localIds.difference(cloudIds);
       final cloudOnly = cloudIds.difference(localIds);
-      final matched = missingUuid == 0 && localOnly.isEmpty && cloudOnly.isEmpty;
+      final fieldMismatches = <Map<String, dynamic>>[];
+      for (final id in localIds.intersection(cloudIds)) {
+        final local = localById[id]!;
+        final cloud = cloudById[id]!;
+        final differences = <String, Map<String, String>>{};
+        for (final field in businessFields[table]!.entries) {
+          final localValue = _normal(local[field.key]);
+          final cloudValue = _normal(cloud[field.value]);
+          if (localValue != cloudValue) {
+            differences[field.key] = {'local': localValue, 'cloud': cloudValue};
+          }
+        }
+        // Soft-delete state is meaningful only for tables that expose it.
+        if (cloud.containsKey('deleted_at')) {
+          final localDeleted = (local['deleted_at'] ?? '').toString().trim().isNotEmpty;
+          final cloudDeleted = (cloud['deleted_at'] ?? '').toString().trim().isNotEmpty;
+          if (localDeleted != cloudDeleted) {
+            differences['deleted_at'] = {'local': '$localDeleted', 'cloud': '$cloudDeleted'};
+          }
+        }
+        if (differences.isNotEmpty) {
+          fieldMismatches.add({'id': id, 'fields': differences});
+        }
+      }
+      final matched = missingUuid == 0 && localOnly.isEmpty &&
+          cloudOnly.isEmpty && fieldMismatches.isEmpty;
       allMatch = allMatch && matched;
       details[table] = {
         'local_count': localRows.length,
@@ -71,9 +123,11 @@ class CloudDataCompatibilityService {
         'missing_uuid': missingUuid,
         'local_only': localOnly.length,
         'cloud_only': cloudOnly.length,
+        'field_mismatch': fieldMismatches.length,
         'matched': matched,
         'local_only_samples': localOnly.take(5).toList(),
         'cloud_only_samples': cloudOnly.take(5).toList(),
+        'field_mismatch_samples': fieldMismatches.take(5).toList(),
       };
     }
 
