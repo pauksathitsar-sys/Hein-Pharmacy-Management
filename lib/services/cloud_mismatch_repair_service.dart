@@ -86,8 +86,15 @@ class CloudMismatchRepairService {
         final d=deps.first;
         if(((d['sales'] as num).toInt()+(d['moves'] as num).toInt()+(d['adjustments'] as num).toInt())>0 || ((d['qty'] as num).toDouble()>0)) throw StateError('ဒီဆေးမှာ အရောင်း/Stock Movement/Adjustment မှတ်တမ်း သို့မဟုတ် လက်ကျန်ရှိနေသေးသည်။ မှတ်တမ်းများကို မပျက်စီးစေရန် မဖျက်ပေးနိုင်ပါ။ အရင်ဆုံး သက်ဆိုင်ရာ Batch နှင့် အဝယ်မှတ်တမ်းများကို စစ်ဆေးပါ။');
         final batches=await txn.query('batches',columns:['id'],where:'product_id=?',whereArgs:[id]);
-        for(final b in batches){final bid=b['id']; final used=Sqflite.firstIntValue(await txn.rawQuery('SELECT (SELECT COUNT(*) FROM purchase_items WHERE batch_id=?) + (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) + (SELECT COUNT(*) FROM stock_movements WHERE batch_id=?)',[bid,bid,bid]))??0; if(used>0) throw StateError('ဆေး၏ Batch ကို Transaction မှတ်တမ်းက အသုံးပြုထားသေးသည်။');}
+        for(final b in batches){final bid=b['id']; final used=Sqflite.firstIntValue(await txn.rawQuery('SELECT (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) + (SELECT COUNT(*) FROM stock_movements WHERE batch_id=?)',[bid,bid]))??0; if(used>0) throw StateError('ဆေး၏ Batch ကို အရောင်း/Stock Movement မှတ်တမ်းက အသုံးပြုထားသေးသည်။');}
+        final affectedPurchases = await txn.query('purchase_items', columns: ['purchase_id'],
+          where: 'product_id=?', whereArgs: [id]);
         await txn.delete('purchase_items',where:'product_id=?',whereArgs:[id]);
+        for (final purchase in affectedPurchases) {
+          final purchaseId = purchase['purchase_id'];
+          await txn.rawUpdate('UPDATE purchase_headers SET total = COALESCE((SELECT SUM(qty * cost) FROM purchase_items WHERE purchase_id=?),0) WHERE id=?',
+            [purchaseId, purchaseId]);
+        }
         await txn.delete('batches',where:'product_id=?',whereArgs:[id]);
         await txn.delete('product_barcodes',where:'product_id=?',whereArgs:[id]);
       }
