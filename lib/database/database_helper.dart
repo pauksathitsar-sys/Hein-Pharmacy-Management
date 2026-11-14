@@ -382,10 +382,90 @@ class DatabaseHelper {
         (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
         COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price
       FROM products p LEFT JOIN batches b ON b.product_id=p.id
-      WHERE p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?
+      WHERE p.deleted_at IS NULL AND (p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?)
         OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode LIKE ?)
       GROUP BY p.id ORDER BY p.name
     """, ['%$q%', '%$q%', '%$q%']);
+  }
+
+  /// Returns active stock batches with supplier metadata for cleanup/audit.
+  /// Empty supplier values are kept separate so mistaken imports are easy to find.
+  Future<List<Map<String, Object?>>> stockBatchesForCleanup(
+    String query, {bool missingSupplierOnly = false}
+  ) async {
+    final db = await database;
+    final supplierClause = missingSupplierOnly
+        ? "AND (b.supplier IS NULL OR TRIM(b.supplier) = '')"
+        : '';
+    return db.rawQuery("""
+      SELECT b.id AS batch_id, b.product_id, p.name AS product_name,
+        p.barcode, b.supplier, b.qty, b.buying_cost, b.selling_price,
+        b.expiry_date, b.created_at,
+        (SELECT COUNT(*) FROM purchase_items pi WHERE pi.batch_id=b.id) AS purchase_refs,
+        (SELECT COUNT(*) FROM sale_items si WHERE si.batch_id=b.id) AS sale_refs,
+        (SELECT COUNT(*) FROM stock_movements sm WHERE sm.batch_id=b.id) AS movement_refs
+      FROM batches b JOIN products p ON p.id=b.product_id
+      WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL
+        $supplierClause
+        AND (p.name LIKE ? OR COALESCE(b.supplier,'') LIKE ?
+          OR COALESCE(p.barcode,'') LIKE ? OR CAST(b.id AS TEXT) LIKE ?)
+      ORDER BY CASE WHEN b.supplier IS NULL OR TRIM(b.supplier)='' THEN 0 ELSE 1 END,
+        p.name COLLATE NOCASE, b.created_at DESC, b.id DESC
+    """, ['%$query%', '%$query%', '%$query%', '%$query%']);
+  }
+
+  /// Soft-deletes only an unreferenced batch. Historical purchase/sale/movement
+  /// records are never detached or erased. The tombstone is synced as an upsert.
+  Future<void> softDeleteUnreferencedBatch(int batchId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('batches',
+        where: 'id=? AND deleted_at IS NULL', whereArgs: [batchId], limit: 1);
+      if (rows.isEmpty) throw Exception('ရွေးထားသော Batch မတွေ့ပါ သို့မဟုတ် ဖျက်ပြီးသားဖြစ်သည်');
+      final refs = await txn.rawQuery("""
+        SELECT
+          (SELECT COUNT(*) FROM purchase_items WHERE batch_id=?) AS purchases,
+          (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) AS sales,
+          (SELECT COUNT(*) FROM stock_movements WHERE batch_id=?) AS movements
+      """, [batchId, batchId, batchId]);
+      final row = refs.first;
+      final purchases = (row['purchases'] as num).toInt();
+      final sales = (row['sales'] as num).toInt();
+      final movements = (row['movements'] as num).toInt();
+      if (purchases + sales + movements > 0) {
+        throw Exception('ဒီ Batch ကို အဝယ်/အရောင်း/Stock လှုပ်ရှားမှုမှတ်တမ်းများက အသုံးပြုထားသောကြောင့် တိုက်ရိုက်ဖျက်မရပါ။ Transaction Correction မှတစ်ဆင့် ပြင်ဆင်ပါ။');
+      }
+      final now = DateTime.now().toUtc().toIso8601String();
+      await txn.update('batches', {'deleted_at': now},
+        where: 'id=?', whereArgs: [batchId]);
+      await _queueSyncRow(txn, 'batches', batchId);
+    });
+  }
+
+  /// Soft-deletes an empty catalogue item only when no active batches or
+  /// historical sale/purchase rows depend on it.
+  Future<void> softDeleteUnusedProduct(int productId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('products',
+        where: 'id=? AND deleted_at IS NULL', whereArgs: [productId], limit: 1);
+      if (rows.isEmpty) throw Exception('ဆေးစာရင်း မတွေ့ပါ သို့မဟုတ် ဖျက်ပြီးသားဖြစ်သည်');
+      final counts = await txn.rawQuery("""
+        SELECT
+          (SELECT COUNT(*) FROM batches WHERE product_id=? AND deleted_at IS NULL) AS batches,
+          (SELECT COUNT(*) FROM sale_items WHERE product_id=?) AS sales,
+          (SELECT COUNT(*) FROM purchase_items WHERE product_id=?) AS purchases
+      """, [productId, productId, productId]);
+      final c = counts.first;
+      if (((c['batches'] as num).toInt() + (c['sales'] as num).toInt() +
+          (c['purchases'] as num).toInt()) > 0) {
+        throw Exception('ဒီဆေးမှာ Batch သို့မဟုတ် အဝယ်/အရောင်းမှတ်တမ်းရှိနေသေးသောကြောင့် ဖျက်မရပါ။ အရင်ဆုံး Batch နှင့် Transaction ကို စစ်ဆေးပါ။');
+      }
+      final now = DateTime.now().toUtc().toIso8601String();
+      await txn.update('products', {'deleted_at': now},
+        where: 'id=?', whereArgs: [productId]);
+      await _queueSyncRow(txn, 'products', productId);
+    });
   }
 
   Future<int> linkManufacturerBarcode({required int productId, required String barcode}) async {
