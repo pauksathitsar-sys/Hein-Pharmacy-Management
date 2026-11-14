@@ -11,7 +11,8 @@ class _TestDataCleanupScreenState extends State<TestDataCleanupScreen> {
   Map<String, dynamic>? preview;
   bool loading = false;
   bool completed = false;
-  String? backupPath;\n  String? cloudBackupPath;
+  String? backupPath;
+  String? cloudBackupPath;
 
   static const labels = <String, String>{
     'sales': 'အရောင်းစာရင်း', 'sale_items': 'အရောင်းအသေးစိတ်',
@@ -66,7 +67,8 @@ class _TestDataCleanupScreenState extends State<TestDataCleanupScreen> {
     setState(() => loading = true);
     try {
       final result = await TestDataCleanupService.instance.backupAndClear();
-      backupPath = result['backup_path']?.toString();\n      cloudBackupPath = result['cloud_backup_path']?.toString();
+      backupPath = result['backup_path']?.toString();
+      cloudBackupPath = result['cloud_backup_path']?.toString();
       completed = true;
       if (mounted) {
         setState(() {});
@@ -141,7 +143,8 @@ class _TestDataCleanupScreenState extends State<TestDataCleanupScreen> {
             const SizedBox(height: 8),
             OutlinedButton(onPressed: loadPreview,
               child: const Text('စာရင်း ပြန်စစ်မည်')),
-            if (backupPath != null) SelectableText('Local Backup: $backupPath'),\n            if (cloudBackupPath != null) SelectableText('Cloud Backup: $cloudBackupPath'),
+            if (backupPath != null) SelectableText('Local Backup: $backupPath'),
+            if (cloudBackupPath != null) SelectableText('Cloud Backup: $cloudBackupPath'),
           ] else const Text('Preview ကို မရရှိသေးပါ။'),
         ]),
     );
