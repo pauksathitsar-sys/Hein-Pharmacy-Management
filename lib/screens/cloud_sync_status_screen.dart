@@ -8,6 +8,7 @@ import '../services/android_outbox_sync_service.dart';
 import '../services/android_cloud_pull_service.dart';
 import '../services/android_catalogue_seed_service.dart';
 import '../services/cloud_data_compatibility_service.dart';
+import 'cloud_mismatch_repair_screen.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -807,6 +808,12 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                     color: ok ? Colors.green : Colors.deepOrange, size: 20),
                   title: Text(entry.key),
                   subtitle: Text('Local ${row['local_count']} • Cloud ${row['cloud_count']} • တူညီ ${row['matched_count']} • Local သာ ${row['local_only']} • Cloud သာ ${row['cloud_only']} • UUID မရှိ ${row['missing_uuid']}'),
+                  trailing: (row['matched'] == true) ? null : const Icon(Icons.chevron_right),
+                  onTap: row['matched'] == true ? null : () {
+                    Navigator.push(context, MaterialPageRoute(
+                      builder: (_) => CloudMismatchRepairScreen(initialTable: entry.key),
+                    )).then((_) => _checkCompatibility(silent: true));
+                  },
                 );
               })),
             ],
