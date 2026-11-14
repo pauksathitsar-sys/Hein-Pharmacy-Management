@@ -70,6 +70,23 @@ class CloudMismatchRepairService {
       final remote=await client.from(table).select('id').eq('id',previewUuid).eq('pharmacy_id',pharmacy).maybeSingle();
       if(remote!=null) throw StateError('ဒီမှတ်တမ်းကို Cloud မှာ တွေ့ရှိပါသည်။ Cloud/Local နှစ်ဖက်လုံး မပျက်စီးစေရန် Local-only အဖြစ် မဖျက်ပါ။ အရင် Sync အခြေအနေကို ပြန်စစ်ပါ။');
     }
+    // Product deletion cascades into local child rows. Verify every child
+    // Cloud UUID is absent before touching any of those rows.
+    final cascadeRows=<Map<String,dynamic>>[];
+    if(table=='products'){
+      for(final childTable in ['batches','purchase_items','product_barcodes']){
+        final children=await db.query(childTable,where:'product_id=?',whereArgs:[id]);
+        for(final child in children){
+          final childUuid=(child['cloud_uuid']??'').toString().trim();
+          if(childUuid.isEmpty) continue;
+          final remoteChild=await client.from(childTable).select('id').eq('id',childUuid).eq('pharmacy_id',pharmacy).maybeSingle();
+          if(remoteChild!=null){
+            throw StateError('ဆက်စပ် $childTable မှတ်တမ်းကို Cloud မှာ တွေ့ရှိသောကြောင့် ဆေး Master ကို မဖျက်နိုင်ပါ။ အရင် Sync/Cloud မှတ်တမ်းကို စစ်ဆေးပါ။');
+          }
+          cascadeRows.add({'table':childTable,'uuid':childUuid});
+        }
+      }
+    }
     await db.transaction((txn) async {
       final found=await txn.query(table,where:'id=?',whereArgs:[id],limit:1);
       if(found.isEmpty) throw StateError('Local မှတ်တမ်း မတွေ့ပါ။ ပြန်စစ်ပါ။');
@@ -83,7 +100,21 @@ class CloudMismatchRepairService {
         // upsert/delete attempts and their conflict detail. Never touch other
         // entities or any successful/synced operations.
         await txn.delete('sync_conflicts',where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\'))',whereArgs:[table,uuid]);
-        await txn.delete('sync_outbox',where:'entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\')',[table,uuid]);
+        await txn.delete('sync_outbox',where:'entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\')',whereArgs:[table,uuid]);
+      }
+      // Clear only stale queue entries for verified Cloud-absent child rows.
+      for(final child in cascadeRows){
+        final childTable=child['table'] as String, childUuid=child['uuid'] as String;
+        final childInProgress=Sqflite.firstIntValue(await txn.rawQuery(
+          "SELECT COUNT(*) FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status='in_progress'",
+          [childTable,childUuid]))??0;
+        if(childInProgress>0) throw StateError('ဆက်စပ်မှတ်တမ်းကို Sync လုပ်နေဆဲဖြစ်သည်။ Sync ပြီးနောက် ပြန်ကြိုးစားပါ။');
+        await txn.delete('sync_conflicts',
+          where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\\'pending\\',\\'failed\\',\\'conflict\\'))',
+          whereArgs:[childTable,childUuid]);
+        await txn.delete('sync_outbox',
+          where:'entity_type=? AND entity_uuid=? AND status IN (\\'pending\\',\\'failed\\',\\'conflict\\')',
+          whereArgs:[childTable,childUuid]);
       }
       if(table=='purchase_headers'){
         final items=await txn.query('purchase_items',where:'purchase_id=?',whereArgs:[id]);
