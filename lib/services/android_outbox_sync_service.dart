@@ -25,7 +25,7 @@ class AndroidOutboxSyncService {
     return parsed.toUtc().toIso8601String();
   }
 
-  static const _directTables = <String>{'suppliers', 'products', 'expenses'};
+  static const _directTables = <String>{'suppliers', 'products', 'batches', 'expenses'};
 
 
   Future<Map<String, dynamic>> _syncSale(
@@ -463,6 +463,36 @@ class AndroidOutboxSyncService {
               'name_key': nameKey,
               'barcode': row['barcode'],
               'min_stock': row['min_stock'] ?? 0,
+              'created_at': row['created_at'],
+              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              'deleted_at': row['deleted_at'],
+              'version': row['sync_version'] ?? 1,
+            });
+          } else if (table == 'batches') {
+            final productId = (row['product_id'] as num?)?.toInt();
+            if (productId == null) throw StateError('Batch Product ID မရှိပါ');
+            final products = await db.query('products',
+              columns: ['cloud_uuid'], where: 'id=?', whereArgs: [productId], limit: 1);
+            final productUuid = (products.isEmpty ? null : products.first['cloud_uuid'])?.toString() ?? '';
+            if (productUuid.isEmpty) throw StateError('Batch အတွက် Product Cloud ID မရှိပါ');
+            final supplierName = (row['supplier'] ?? '').toString().trim();
+            String? supplierUuid;
+            if (supplierName.isNotEmpty) {
+              final suppliers = await db.query('suppliers',
+                columns: ['cloud_uuid'],
+                where: "LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL",
+                whereArgs: [supplierName], limit: 1);
+              if (suppliers.isNotEmpty) supplierUuid = suppliers.first['cloud_uuid']?.toString();
+            }
+            payload.addAll({
+              'product_id': productUuid,
+              'supplier_id': (supplierUuid == null || supplierUuid.isEmpty) ? null : supplierUuid,
+              'supplier_name_snapshot': supplierName.isEmpty ? null : supplierName,
+              'source_key': row['source_key'],
+              'qty': row['qty'] ?? 0,
+              'buying_cost': row['buying_cost'],
+              'selling_price': row['selling_price'],
+              'expiry_date': row['expiry_date'],
               'created_at': row['created_at'],
               'updated_at': row['sync_updated_at'] ?? row['created_at'],
               'deleted_at': row['deleted_at'],
