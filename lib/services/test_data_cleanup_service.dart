@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sqflite/sqflite.dart';
@@ -110,6 +115,43 @@ class TestDataCleanupService {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
 
     final backup = await DatabaseHelper.instance.createBackup();
+
+    // Back up the Cloud side too: equal row counts do not prove that the
+    // Local and Cloud records are identical, so retain both snapshots.
+    final directory = await getApplicationDocumentsDirectory();
+    final backupDirectory = Directory(p.join(directory.path, 'backups'));
+    if (!await backupDirectory.exists()) {
+      await backupDirectory.create(recursive: true);
+    }
+    final cloudTables = <String, List<Map<String, dynamic>>>{};
+    for (final table in tables) {
+      final records = <Map<String, dynamic>>[];
+      var offset = 0;
+      const pageSize = 500;
+      while (true) {
+        final page = await client.from(table).select('*')
+          .eq('pharmacy_id', pharmacyId).order('id')
+          .range(offset, offset + pageSize - 1);
+        records.addAll(page.map((row) => Map<String, dynamic>.from(row as Map)));
+        if (page.length < pageSize) break;
+        offset += pageSize;
+      }
+      cloudTables[table] = records;
+    }
+    final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(':', '-');
+    final cloudBackup = File(p.join(
+      backupDirectory.path, 'hein-pharmacy-cloud-before-cleanup-$stamp.json'));
+    await cloudBackup.writeAsString(
+      const JsonEncoder.withIndent('  ').convert({
+        'format': 'hein-pharmacy-cloud-cleanup-backup',
+        'format_version': 1,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+        'pharmacy_id': pharmacyId,
+        'tables': cloudTables,
+      }),
+      flush: true,
+    );
+
     final response = await client.rpc('clear_pharmacy_test_transactions', params: {
       'p_pharmacy_id': pharmacyId,
       'p_operation_id': operationId,
