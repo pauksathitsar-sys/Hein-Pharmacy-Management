@@ -68,7 +68,13 @@ class CloudDataCompatibilityService {
       var missingUuid = 0;
       for (final row in localRows) {
         final id = (row['cloud_uuid'] ?? '').toString().trim();
-        if (id.isEmpty) { missingUuid++; } else { localById[id] = row; }
+        if (id.isEmpty) { missingUuid++; }
+        else if (table == 'suppliers' &&
+            (row['deleted_at'] ?? '').toString().trim().isNotEmpty) {
+          // A locally deleted supplier is a tombstone. It is considered
+          // reconciled once its Cloud row has been physically removed.
+          continue;
+        } else { localById[id] = row; }
       }
 
       final cloudById = <String, Map<String, dynamic>>{};
@@ -102,9 +108,10 @@ class CloudDataCompatibilityService {
           }
         }
         // Soft-delete state is meaningful only for tables that expose it.
-        if (cloud.containsKey('deleted_at')) {
+        if (cloud.containsKey('deleted_at') || table == 'suppliers') {
           final localDeleted = (local['deleted_at'] ?? '').toString().trim().isNotEmpty;
-          final cloudDeleted = (cloud['deleted_at'] ?? '').toString().trim().isNotEmpty;
+          final cloudDeleted = cloud.containsKey('deleted_at') &&
+              (cloud['deleted_at'] ?? '').toString().trim().isNotEmpty;
           if (localDeleted != cloudDeleted) {
             differences['deleted_at'] = {'local': '$localDeleted', 'cloud': '$cloudDeleted'};
           }
