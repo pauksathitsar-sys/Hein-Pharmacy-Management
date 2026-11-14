@@ -110,10 +110,10 @@ class CloudMismatchRepairService {
           [childTable,childUuid]))??0;
         if(childInProgress>0) throw StateError('ဆက်စပ်မှတ်တမ်းကို Sync လုပ်နေဆဲဖြစ်သည်။ Sync ပြီးနောက် ပြန်ကြိုးစားပါ။');
         await txn.delete('sync_conflicts',
-          where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\\'pending\\',\\'failed\\',\\'conflict\\'))',
+          where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\'))',
           whereArgs:[childTable,childUuid]);
         await txn.delete('sync_outbox',
-          where:'entity_type=? AND entity_uuid=? AND status IN (\\'pending\\',\\'failed\\',\\'conflict\\')',
+          where:'entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\')',
           whereArgs:[childTable,childUuid]);
       }
       if(table=='purchase_headers'){
