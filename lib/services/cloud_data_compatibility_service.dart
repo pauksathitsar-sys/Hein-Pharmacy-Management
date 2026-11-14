@@ -34,8 +34,6 @@ class CloudDataCompatibilityService {
     if (value == null) return '';
     if (value is num) return value.toDouble().toStringAsFixed(6);
     final text = value.toString().trim();
-    final number = num.tryParse(text);
-    if (number != null) return number.toDouble().toStringAsFixed(6);
     return text;
   }
 
