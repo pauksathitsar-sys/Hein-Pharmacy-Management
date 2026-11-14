@@ -24,12 +24,58 @@ class CloudMismatchRepairService {
   }
 
   Future<List<Map<String,dynamic>>> mismatchRows(String table,String kind) async {
-    if(!tables.contains(table)||!['local_only','cloud_only','missing_uuid'].contains(kind)) throw ArgumentError('Invalid mismatch selection');
+    if(!tables.contains(table)||!['local_only','cloud_only','missing_uuid','field_mismatch'].contains(kind)) throw ArgumentError('Invalid mismatch selection');
     final x=await _context(), db=x['db'] as Database, client=x['client'] as SupabaseClient, pharmacy=x['pharmacy_id'] as String;
     final local=await db.query(table);
     final localIds=local.map((r)=>(r['cloud_uuid']??'').toString()).where((v)=>v.isNotEmpty).toSet();
     final cloud=<Map<String,dynamic>>[]; var offset=0;
     while(true){final page=await client.from(table).select('*').eq('pharmacy_id',pharmacy).order('id').range(offset,offset+499); cloud.addAll(page.map((r)=>Map<String,dynamic>.from(r))); if(page.length<500) break; offset+=500;}
+    if(kind=='field_mismatch') {
+      const fields = <String, Map<String,String>>{
+        'suppliers': {'name':'name','phone':'phone','address':'address','note':'note'},
+        'products': {'name':'name','name_key':'name_key','barcode':'barcode','min_stock':'min_stock'},
+        'product_barcodes': {'barcode':'barcode','kind':'kind'},
+        'batches': {'qty':'qty','buying_cost':'buying_cost','selling_price':'selling_price','expiry_date':'expiry_date','supplier':'supplier_name_snapshot'},
+        'purchase_headers': {'total':'total','supplier':'supplier_name_snapshot'},
+        'purchase_items': {'qty':'qty','cost':'cost'},
+        'sales': {'receipt_number':'receipt_number','total':'total','profit':'profit'},
+        'sale_items': {'qty':'qty','unit_price':'unit_price','unit_cost':'unit_cost'},
+        'expenses': {'category':'category','amount':'amount','description':'description'},
+        'stock_movements': {'kind':'kind','qty':'qty'},
+        'stock_adjustments': {'system_qty':'system_qty','counted_qty':'counted_qty','difference':'difference','reason':'reason'},
+      };
+      String norm(Object? v) {
+        if (v == null) return '';
+        if (v is num) return v.toDouble().toStringAsFixed(6);
+        final text = v.toString().trim();
+        final number = num.tryParse(text);
+        return number == null ? text : number.toDouble().toStringAsFixed(6);
+      }
+      final mismatches = <Map<String,dynamic>>[];
+      for (final row in local) {
+        final uuid=(row['cloud_uuid']??'').toString().trim();
+        if(uuid.isEmpty) continue;
+        final remote=cloud.where((c)=>(c['id']??'').toString()==uuid).firstOrNull;
+        if(remote==null) continue;
+        final differences=<String,Map<String,String>>{};
+        for(final field in fields[table]!.entries) {
+          final lv=norm(row[field.key]), cv=norm(remote[field.value]);
+          if(lv!=cv) differences[field.key]={'local':lv,'cloud':cv};
+        }
+        if(remote.containsKey('deleted_at')) {
+          final ld=(row['deleted_at']??'').toString().trim().isNotEmpty;
+          final cd=(remote['deleted_at']??'').toString().trim().isNotEmpty;
+          if(ld!=cd) differences['deleted_at']={'local':'$ld','cloud':'$cd'};
+        }
+        if(differences.isNotEmpty) {
+          final item=Map<String,dynamic>.from(row);
+          item['_cloud_row']=remote;
+          item['_diff_fields']=differences;
+          mismatches.add(item);
+        }
+      }
+      return mismatches;
+    }
     if(kind=='missing_uuid') return local.where((r)=>(r['cloud_uuid']??'').toString().trim().isEmpty).map((r)=>Map<String,dynamic>.from(r)).toList();
     if(kind=='local_only') return local.where((r){final id=(r['cloud_uuid']??'').toString().trim();return id.isNotEmpty&&!cloud.any((c)=>c['id']?.toString()==id);}).map((r)=>Map<String,dynamic>.from(r)).toList();
     return cloud.where((r)=>!localIds.contains((r['id']??'').toString())).toList();
