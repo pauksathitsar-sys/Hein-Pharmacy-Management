@@ -37,7 +37,36 @@ class HeinPharmacyApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Hein ဆေးဆိုင်',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: const Color(0xFFF8FAF9), colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF103F36))),
+    theme: ThemeData(
+      useMaterial3: true,
+      scaffoldBackgroundColor: const Color(0xFFF5FFFC),
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF16A6A6),
+        brightness: Brightness.light,
+      ).copyWith(
+        primary: const Color(0xFF087F83),
+        secondary: const Color(0xFF8DE6A5),
+        tertiary: const Color(0xFF31BCE4),
+        surface: const Color(0xFFF5FFFC),
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: Color(0xFFE5FFF3),
+        foregroundColor: Color(0xFF075B68),
+        surfaceTintColor: Colors.transparent,
+      ),
+      navigationBarTheme: const NavigationBarThemeData(
+        backgroundColor: Color(0xFFE8FFF7),
+        indicatorColor: Color(0xFFC8F5E5),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xFFF0FFFA),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFF16A6A6), width: 1.6),
+        ),
+      ),
+    ),
     home: isSupabaseConfigured ? const CloudSetupGate() : const PharmacyHome(),
   );
 }
@@ -83,8 +112,8 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     return Scaffold(
       body: SafeArea(child: pages[tab]),
       bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFFEAF1EF),
-        indicatorColor: const Color(0xFFCBE9E3),
+        backgroundColor: const Color(0xFFE8FFF7),
+        indicatorColor: const Color(0xFFC8F5E5),
         selectedIndex: tab,
         onDestinationSelected: (v) => setState(() { tab = v; if (v == 2) alertFilter = null; }),
         destinations: [
@@ -106,7 +135,14 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.fromLTRB(22, 22, 22, 24),
-            decoration: const BoxDecoration(color: Color(0xFF103F36), borderRadius: BorderRadius.vertical(bottom: Radius.circular(28))),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF9AF0A5), Color(0xFF4DD6C7), Color(0xFF32B9E8)],
+              ),
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -118,7 +154,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   ),
                 ]),
                 const SizedBox(height: 8),
-                Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFFD0E3DE), fontSize: 16)),
+                Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFF075B68), fontSize: 16)),
                 const SizedBox(height: 12),
                 Text('${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 22),
@@ -167,7 +203,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   Widget _statCard(String label, String value, IconData icon, VoidCallback onTap) => Material(
-    color: const Color(0xFF28594F),
+    color: const Color(0xFF159FA6),
     borderRadius: BorderRadius.circular(22),
     child: InkWell(
       onTap: onTap,
@@ -180,9 +216,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           children: [
             Row(children: [
               Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13, height: 1.2))),
+                style: const TextStyle(color: Color(0xFFE8FFFA), fontSize: 13, height: 1.2))),
               const SizedBox(width: 6),
-              Icon(icon, color: const Color(0xFFD7E9E4), size: 23),
+              Icon(icon, color: const Color(0xFFE8FFFA), size: 23),
             ]),
             FittedBox(
               fit: BoxFit.scaleDown,
@@ -197,7 +233,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   Widget _menuTile(String label, IconData icon, String route) => Material(
-    color: const Color(0xFFF0F2F1), borderRadius: BorderRadius.circular(20),
+    color: const Color(0xFFE9FFF7), borderRadius: BorderRadius.circular(20),
     child: InkWell(
       borderRadius: BorderRadius.circular(20), onTap: () => openMenu(route),
       child: Padding(
