@@ -35,6 +35,49 @@ jobs:
           printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: flutter create --platforms=android --project-name hein_pharmacy_management --org com.example .
+      - name: Install Hein pharmacy adaptive launcher icon
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("android/app/src/main")
+          res = root / "res"
+          (res / "drawable").mkdir(parents=True, exist_ok=True)
+          (res / "mipmap-anydpi-v26").mkdir(parents=True, exist_ok=True)
+
+          (res / "drawable/ic_hein_launcher_background.xml").write_text("""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#9AF0A5" android:centerColor="#4DD6C7" android:endColor="#32B9E8" android:angle="135" />
+          </shape>
+          """)
+          (res / "drawable/ic_hein_launcher_foreground.xml").write_text("""<vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M42,16 L66,16 Q72,16 72,22 L72,42 L88,42 Q94,42 94,48 L94,60 Q94,66 88,66 L72,66 L72,86 Q72,92 66,92 L42,92 Q36,92 36,86 L36,66 L20,66 Q14,66 14,60 L14,48 Q14,42 20,42 L36,42 L36,22 Q36,16 42,16 Z"
+                  android:fillColor="#00000000" android:strokeColor="#087F83" android:strokeWidth="4.2" android:strokeLineJoin="round" />
+              <path android:pathData="M43,57 L57,39 Q62,33 69,38 Q75,43 70,50 L56,68 Q51,74 44,69 Q38,64 43,57 Z"
+                  android:fillColor="#39BFE0" android:strokeColor="#075B68" android:strokeWidth="2.2" />
+              <path android:pathData="M43,57 L56,68 L49,77 Q44,82 38,77 Q33,72 38,66 Z"
+                  android:fillColor="#FFFFFF" android:strokeColor="#075B68" android:strokeWidth="2.2" />
+              <path android:pathData="M47,73 Q61,56 79,55 Q78,75 62,82 Q50,87 42,82 Q42,77 47,73 Z"
+                  android:fillColor="#8DE6A5" android:strokeColor="#087F83" android:strokeWidth="2.2" />
+              <path android:pathData="M48,79 Q58,72 70,62" android:fillColor="#00000000" android:strokeColor="#087F83" android:strokeWidth="1.8" android:strokeLineCap="round" />
+          </vector>
+          """)
+          (res / "mipmap-anydpi-v26/ic_launcher.xml").write_text("""<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_hein_launcher_background" />
+              <foreground android:drawable="@drawable/ic_hein_launcher_foreground" />
+          </adaptive-icon>
+          """)
+          manifest = root / "AndroidManifest.xml"
+          if not manifest.exists():
+              raise SystemExit("AndroidManifest.xml was not generated")
+          text = manifest.read_text()
+          text, count = re.subn(r'android:icon="[^"]+"', 'android:icon="@mipmap/ic_launcher"', text, count=1)
+          if count == 0:
+              text = text.replace("<application", '<application android:icon="@mipmap/ic_launcher"', 1)
+          manifest.write_text(text)
+          print("Installed adaptive launcher icon and updated AndroidManifest.xml")
+          PY
       - name: Set Android compile SDK 36
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
