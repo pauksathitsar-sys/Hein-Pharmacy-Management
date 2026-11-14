@@ -113,7 +113,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       body: SafeArea(child: pages[tab]),
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFFE8FFF7),
-        indicatorColor: const Color(0xFFC8F5E5),
+        indicatorColor: const Color(0xFFB8F0E5),
         selectedIndex: tab,
         onDestinationSelected: (v) => setState(() { tab = v; if (v == 2) alertFilter = null; }),
         destinations: [
@@ -203,7 +203,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   Widget _statCard(String label, String value, IconData icon, VoidCallback onTap) => Material(
-    color: const Color(0xFF159FA6),
+    color: const Color(0xFFBDF5E8),
     borderRadius: BorderRadius.circular(22),
     child: InkWell(
       onTap: onTap,
@@ -216,15 +216,15 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           children: [
             Row(children: [
               Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFFE8FFFA), fontSize: 13, height: 1.2))),
+                style: const TextStyle(color: Color(0xFF075B68), fontSize: 13, height: 1.2))),
               const SizedBox(width: 6),
-              Icon(icon, color: const Color(0xFFE8FFFA), size: 23),
+              Icon(icon, color: const Color(0xFF087F83), size: 23),
             ]),
             FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Text(value, maxLines: 1, style: const TextStyle(
-                color: Colors.white, fontSize: 27, fontWeight: FontWeight.bold)),
+                color: const Color(0xFF075B68), fontSize: 27, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
@@ -233,13 +233,13 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   Widget _menuTile(String label, IconData icon, String route) => Material(
-    color: const Color(0xFFE9FFF7), borderRadius: BorderRadius.circular(20),
+    color: const Color(0xFFE2FBF3), borderRadius: BorderRadius.circular(20),
     child: InkWell(
       borderRadius: BorderRadius.circular(20), onTap: () => openMenu(route),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 9),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 29, color: Colors.black87),
+          Icon(icon, size: 29, color: const Color(0xFF087F83)),
           const SizedBox(height: 7),
           Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
         ]),
