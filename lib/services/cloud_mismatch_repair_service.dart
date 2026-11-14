@@ -59,14 +59,31 @@ class CloudMismatchRepairService {
   Future<void> deleteLocal(String table,int id,{String? cloudUuid}) async {
     if(!tables.contains(table)) throw ArgumentError('Unknown table');
     final x=await _context(), db=x['db'] as Database;
+    final client=x['client'] as SupabaseClient, pharmacy=x['pharmacy_id'] as String;
+    // Re-check Cloud immediately before local deletion. A stale mismatch list
+    // must never allow removal of a row that has since reached the server.
+    final preview=await db.query(table,where:'id=?',whereArgs:[id],limit:1);
+    if(preview.isEmpty) throw StateError('Local မှတ်တမ်း မတွေ့ပါ။ ပြန်စစ်ပါ။');
+    final previewUuid=(preview.first['cloud_uuid']??'').toString();
+    if(cloudUuid!=null&&previewUuid!=cloudUuid) throw StateError('မှတ်တမ်း ပြောင်းလဲသွားပါသည်။ စာရင်းကို ပြန်ဖွင့်ပါ။');
+    if(previewUuid.isNotEmpty){
+      final remote=await client.from(table).select('id').eq('id',previewUuid).eq('pharmacy_id',pharmacy).maybeSingle();
+      if(remote!=null) throw StateError('ဒီမှတ်တမ်းကို Cloud မှာ တွေ့ရှိပါသည်။ Cloud/Local နှစ်ဖက်လုံး မပျက်စီးစေရန် Local-only အဖြစ် မဖျက်ပါ။ အရင် Sync အခြေအနေကို ပြန်စစ်ပါ။');
+    }
     await db.transaction((txn) async {
       final found=await txn.query(table,where:'id=?',whereArgs:[id],limit:1);
       if(found.isEmpty) throw StateError('Local မှတ်တမ်း မတွေ့ပါ။ ပြန်စစ်ပါ။');
       final row=found.first, uuid=(row['cloud_uuid']??'').toString();
       if(cloudUuid!=null&&uuid!=cloudUuid) throw StateError('မှတ်တမ်း ပြောင်းလဲသွားပါသည်။ စာရင်းကို ပြန်ဖွင့်ပါ။');
       if(uuid.isNotEmpty){
-        final q=Sqflite.firstIntValue(await txn.rawQuery("SELECT COUNT(*) FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN ('pending','failed','in_progress','conflict')",[table,uuid]))??0;
-        if(q>0) throw StateError('Sync Queue / Conflict ရှိနေသောကြောင့် အရင်ဖြေရှင်းပါ။');
+        final inProgress=Sqflite.firstIntValue(await txn.rawQuery("SELECT COUNT(*) FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status='in_progress'",[table,uuid]))??0;
+        if(inProgress>0) throw StateError('ဒီမှတ်တမ်းကို Sync လုပ်နေဆဲဖြစ်သည်။ Sync ပြီးနောက် ပြန်ကြိုးစားပါ။');
+        // Since Cloud was just confirmed absent and the user explicitly chose
+        // this Local-only row for deletion, discard only its stale queued
+        // upsert/delete attempts and their conflict detail. Never touch other
+        // entities or any successful/synced operations.
+        await txn.delete('sync_conflicts',where:'operation_uuid IN (SELECT operation_uuid FROM sync_outbox WHERE entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\'))',[table,uuid]);
+        await txn.delete('sync_outbox',where:'entity_type=? AND entity_uuid=? AND status IN (\'pending\',\'failed\',\'conflict\')',[table,uuid]);
       }
       if(table=='purchase_headers'){
         final items=await txn.query('purchase_items',where:'purchase_id=?',whereArgs:[id]);
