@@ -187,7 +187,7 @@ class _BackupScreenState extends State<BackupScreen> {
         body: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            const Icon(Icons.backup_outlined, size: 58, color: Color(0xFF28594F)),
+            const Icon(Icons.backup_outlined, size: 58, color: Color(0xFF087F83)),
             const SizedBox(height: 12),
             const Text(
               'ဆေးဆိုင်ဒေတာ လုံခြုံရေး',
@@ -236,7 +236,7 @@ class _BackupScreenState extends State<BackupScreen> {
             const SizedBox(height: 18),
             const Text(
               'သတိပြုရန်: Restore လုပ်ခြင်းသည် လက်ရှိဒေတာကို Backup ထဲရှိ ဒေတာဖြင့် အစားထိုးမည်။ မသေချာပါက Restore မလုပ်ပါနှင့်။',
-              style: TextStyle(color: Colors.redAccent),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
         ),
