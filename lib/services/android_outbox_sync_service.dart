@@ -25,7 +25,7 @@ class AndroidOutboxSyncService {
     return parsed.toUtc().toIso8601String();
   }
 
-  static const _directTables = <String>{'suppliers', 'products', 'expenses'};
+  static const _directTables = <String>{'suppliers', 'products', 'expenses', 'product_barcodes'};
 
 
   Future<Map<String, dynamic>> _syncSale(
@@ -378,7 +378,10 @@ class AndroidOutboxSyncService {
             final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
             if (cloudId.isEmpty) throw StateError('Delete Cloud UUID မရှိပါ');
 
-            if (table == 'suppliers') {
+            if (table == 'product_barcodes') {
+              await client.from('product_barcodes').delete()
+                  .eq('id', cloudId).eq('pharmacy_id', pharmacyId);
+            } else if (table == 'suppliers') {
               // The deployed suppliers table has no deleted_at column.
               // Hard-delete only when no Cloud stock/purchase record still
               // references this supplier; otherwise retain the queue as failed.
@@ -629,6 +632,26 @@ class AndroidOutboxSyncService {
               'updated_at': row['sync_updated_at'] ?? row['created_at'],
               'deleted_at': row['deleted_at'],
               'version': row['sync_version'] ?? 1,
+            });
+          } else if (table == 'product_barcodes') {
+            final productId = (row['product_id'] as num?)?.toInt();
+            final barcode = (row['barcode'] ?? '').toString().trim();
+            if (productId == null || barcode.isEmpty) {
+              throw StateError('Product Barcode သို့မဟုတ် Product ID မရှိပါ');
+            }
+            final products = await db.query('products',
+                columns: ['cloud_uuid'], where: 'id = ?',
+                whereArgs: [productId], limit: 1);
+            final productUuid = products.isEmpty
+                ? '' : (products.first['cloud_uuid'] ?? '').toString();
+            if (productUuid.isEmpty) {
+              throw StateError('Barcode အတွက် Product Cloud ID မရှိပါ');
+            }
+            payload.addAll({
+              'product_id': productUuid,
+              'barcode': barcode,
+              'kind': row['kind'] ?? 'manufacturer',
+              'created_at': row['created_at'],
             });
           } else if (table == 'expenses') {
             final category = (row['category'] ?? '').toString().trim();
