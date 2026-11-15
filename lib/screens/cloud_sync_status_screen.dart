@@ -207,17 +207,18 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               .select('id').eq('id', state['pharmacy_id']!).single();
           reachable = true;
           if (deviceId.isEmpty) {
-            final devices = await client.from('devices').select('id')
-                .eq('pharmacy_id', state['pharmacy_id']!)
-                .eq('user_id', user.id).limit(1);
-            if (devices.isNotEmpty) {
-              deviceId = devices.first['id'].toString();
-              await db.insert('sync_state', {
-                'key': 'device_uuid', 'value': deviceId,
-                'updated_at': DateTime.now().toUtc().toIso8601String(),
-              }, conflictAlgorithm: ConflictAlgorithm.replace);
-            }
+            deviceId = const Uuid().v4();
+            await db.insert('sync_state', {
+              'key': 'device_uuid', 'value': deviceId,
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
           }
+          await client.rpc('register_pharmacy_device', params: {
+            'p_pharmacy_id': state['pharmacy_id']!,
+            'p_device_id': deviceId,
+            'p_device_label': 'Hein Pharmacy Android',
+            'p_platform': 'android',
+          });
         } catch (e) { remoteError = e.toString(); }
       }
       final pending = Sqflite.firstIntValue(await db.rawQuery(
