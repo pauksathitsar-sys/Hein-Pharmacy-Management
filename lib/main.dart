@@ -367,64 +367,28 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   Future<void> _editSellingPrice(Map<String, Object?> product) async {
     final id = (product['id'] as num).toInt();
     final current = (product['price'] as num?)?.toDouble() ?? 0;
-    final controller = TextEditingController(
-      text: current.toStringAsFixed(current % 1 == 0 ? 0 : 2),
+    final rawValue = await showDialog<String>(
+      context: context,
+      builder: (_) => _SellingPriceDialog(
+        productName: '${product['name']}',
+        currentPrice: current,
+      ),
     );
-    try {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('ရောင်းဈေး ပြင်ရန်'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${product['name']}'),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                // Avoid autofocus during Dialog route insertion; it can trigger
-                // a FocusScope dependent deactivation assertion on some Flutter builds.
-                autofocus: false,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'ရောင်းဈေးအသစ် (MMK)',
-                  suffixText: 'MMK',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'ဒီဆေး၏ လက်ရှိ Stock Batch အားလုံးအတွက် ရောင်းဈေးအသစ် သတ်မှတ်မည်။ ယခင်အရောင်းမှတ်တမ်းများ မပြောင်းပါ။',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('မလုပ်တော့ပါ'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('ဈေးနှုန်းသိမ်းမည်'),
-            ),
-          ],
-        ),
+    if (rawValue == null || !mounted) return;
+
+    var raw = rawValue.trim().replaceAll(',', '').replaceAll(' ', '');
+    const burmeseDigits = '၀၁၂၃၄၅၆၇၈၉';
+    for (var i = 0; i < burmeseDigits.length; i++) {
+      raw = raw.replaceAll(burmeseDigits[i], '$i');
+    }
+    final newPrice = double.tryParse(raw);
+    if (newPrice == null || newPrice < 0 || !newPrice.isFinite) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ရောင်းဈေးကို မှန်ကန်စွာ ဖြည့်ပါ')),
       );
-      if (confirmed != true || !mounted) return;
-      var raw = controller.text.trim().replaceAll(',', '').replaceAll(' ', '');
-      const burmeseDigits = '၀၁၂၃၄၅၆၇၈၉';
-      for (var i = 0; i < burmeseDigits.length; i++) {
-        raw = raw.replaceAll(burmeseDigits[i], '$i');
-      }
-      final newPrice = double.tryParse(raw);
-      if (newPrice == null || newPrice < 0 || !newPrice.isFinite) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('ရောင်းဈေးကို မှန်ကန်စွာ ဖြည့်ပါ')),
-        );
-        return;
-      }
+      return;
+    }
+    try {
       final changed = await DatabaseHelper.instance.updateProductSellingPrice(
         productId: id,
         sellingPrice: newPrice,
@@ -440,8 +404,6 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           SnackBar(content: Text('ရောင်းဈေး ပြင်မရပါ: $e')),
         );
       }
-    } finally {
-      controller.dispose();
     }
   }
 
@@ -522,5 +484,82 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               ),
       );
     },
+  );
+}
+
+/// Owns the text controller for the entire lifetime of the dialog widget.
+/// This prevents disposing a controller while the dialog route is animating out.
+class _SellingPriceDialog extends StatefulWidget {
+  const _SellingPriceDialog({
+    required this.productName,
+    required this.currentPrice,
+  });
+
+  final String productName;
+  final double currentPrice;
+
+  @override
+  State<_SellingPriceDialog> createState() => _SellingPriceDialogState();
+}
+
+class _SellingPriceDialogState extends State<_SellingPriceDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    final price = widget.currentPrice;
+    _controller = TextEditingController(
+      text: price.toStringAsFixed(price % 1 == 0 ? 0 : 2),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _close(bool save) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(save ? _controller.text : null);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('ရောင်းဈေး ပြင်ရန်'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(widget.productName),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _controller,
+          autofocus: false,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: 'ရောင်းဈေးအသစ် (MMK)',
+            suffixText: 'MMK',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'ဒီဆေး၏ လက်ရှိ Stock Batch အားလုံးအတွက် ရောင်းဈေးအသစ် သတ်မှတ်မည်။ ယခင်အရောင်းမှတ်တမ်းများ မပြောင်းပါ။',
+          style: TextStyle(fontSize: 12, color: Colors.black54),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => _close(false),
+        child: const Text('မလုပ်တော့ပါ'),
+      ),
+      FilledButton(
+        onPressed: () => _close(true),
+        child: const Text('ဈေးနှုန်းသိမ်းမည်'),
+      ),
+    ],
   );
 }
