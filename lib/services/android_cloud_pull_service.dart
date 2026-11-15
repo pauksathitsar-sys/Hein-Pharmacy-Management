@@ -171,6 +171,117 @@ class AndroidCloudPullService {
   }
 
 
+  /// Pulls manufacturer/internal barcode mappings after products are available.
+  /// Local pending edits are preserved and surfaced as explicit conflicts.
+  Future<Map<String, dynamic>> pullProductBarcodes({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{
+      for (final row in stateRows)
+        row['key'].toString(): (row['value'] ?? '').toString(),
+    };
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    var received = 0, inserted = 0, updated = 0, conflicts = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('product_barcodes')
+          .select('id,product_id,barcode,kind,created_at')
+          .eq('pharmacy_id', pharmacyId).order('created_at').order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String, dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final productUuid = (remote['product_id'] ?? '').toString();
+        final barcode = (remote['barcode'] ?? '').toString().trim();
+        if (cloudId.isEmpty || productUuid.isEmpty || barcode.isEmpty) {
+          conflicts++;
+          continue;
+        }
+        await db.transaction((txn) async {
+          final productRows = await txn.query('products',
+              columns: ['id'], where: 'cloud_uuid = ?',
+              whereArgs: [productUuid], limit: 1);
+          if (productRows.isEmpty) {
+            await _recordConflict(txn, 'product_barcodes', cloudId,
+                remote, remote, 'Barcode နှင့်ချိတ်ထားသော Product Cloud ID မတွေ့ပါ');
+            conflicts++;
+            return;
+          }
+          final productId = (productRows.first['id'] as num).toInt();
+          final found = await txn.query('product_barcodes',
+              where: 'cloud_uuid = ?', whereArgs: [cloudId], limit: 1);
+          final local = found.isEmpty ? null : found.first;
+          final duplicateRows = await txn.query('product_barcodes',
+              where: 'barcode = ?', whereArgs: [barcode], limit: 1);
+          final duplicate = duplicateRows.isEmpty ? null : duplicateRows.first;
+          if (local != null && (local['sync_status'] ?? 'local') != 'synced') {
+            await _recordConflict(txn, 'product_barcodes', cloudId, local,
+                remote, 'Local Barcode ပြင်ဆင်မှု Sync မပြီးသေးပါ');
+            conflicts++;
+            return;
+          }
+          if (duplicate != null && duplicate['cloud_uuid'] != cloudId) {
+            await _recordConflict(txn, 'product_barcodes', cloudId,
+                duplicate, remote, 'ဒီ Barcode ကို Local မှာ အခြားမှတ်တမ်းနှင့် ချိတ်ထားသည်');
+            conflicts++;
+            return;
+          }
+          final primaryDuplicate = await txn.query('products',
+              columns: ['id'], where: 'barcode = ? AND id <> ?',
+              whereArgs: [barcode, productId], limit: 1);
+          if (primaryDuplicate.isNotEmpty) {
+            await _recordConflict(txn, 'product_barcodes', cloudId,
+                local ?? remote, remote,
+                'ဒီ Barcode ကို အခြားဆေး၏ Main Barcode အဖြစ် အသုံးပြုထားသည်');
+            conflicts++;
+            return;
+          }
+          final values = <String, Object?>{
+            'product_id': productId,
+            'cloud_uuid': cloudId,
+            'barcode': barcode,
+            'kind': remote['kind'] ?? 'manufacturer',
+            'created_at': remote['created_at']?.toString(),
+            'sync_status': 'synced',
+            'sync_updated_at': remote['created_at']?.toString(),
+          };
+          if (local == null) {
+            await txn.insert('product_barcodes', values,
+                conflictAlgorithm: ConflictAlgorithm.abort);
+            inserted++;
+          } else {
+            await txn.update('product_barcodes', values,
+                where: 'id = ?', whereArgs: [local['id']]);
+            updated++;
+          }
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return {
+      'status': 'completed',
+      'received': received,
+      'inserted': inserted,
+      'updated': updated,
+      'conflicts': conflicts,
+    };
+  }
+
   /// Pull all currently supported Cloud -> Local datasets in dependency order.
   /// Catalogue is restored first so batch and ledger foreign keys can resolve.
   /// Each pull remains idempotent and applies its own conflict safeguards.
@@ -189,6 +300,7 @@ class AndroidCloudPullService {
     if (results['catalogue']?['status'] == 'busy') {
       return {'status': 'busy', 'results': results, 'errors': errors};
     }
+    await run('barcodes', () => pullProductBarcodes());
     await run('batches', () => pullStockBatches());
     await run('sales', () => pullSales());
     await run('purchases', () => pullPurchases());
