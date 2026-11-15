@@ -388,6 +388,48 @@ class DatabaseHelper {
     """, ['%$q%', '%$q%', '%$q%']);
   }
 
+  /// Updates the current selling price for every active batch of a medicine.
+  /// Sale-item unit_price snapshots are deliberately left unchanged.
+  Future<int> updateProductSellingPrice({
+    required int productId,
+    required double sellingPrice,
+  }) async {
+    if (sellingPrice < 0 || !sellingPrice.isFinite) {
+      throw Exception('ရောင်းဈေး မှန်ကန်စွာ ဖြည့်ပါ');
+    }
+    final db = await database;
+    return db.transaction((txn) async {
+      final product = await txn.query(
+        'products',
+        columns: ['id'],
+        where: 'id=? AND deleted_at IS NULL',
+        whereArgs: [productId],
+        limit: 1,
+      );
+      if (product.isEmpty) throw Exception('ဆေးစာရင်း မတွေ့ပါ');
+      final batches = await txn.query(
+        'batches',
+        columns: ['id'],
+        where: 'product_id=? AND deleted_at IS NULL',
+        whereArgs: [productId],
+      );
+      if (batches.isEmpty) {
+        throw Exception('ဒီဆေးအတွက် Stock Batch မရှိသေးပါ။ အဝယ်စာရင်းမှ Stock အရင်ထည့်ပါ။');
+      }
+      for (final batch in batches) {
+        final id = (batch['id'] as num).toInt();
+        await txn.update(
+          'batches',
+          {'selling_price': sellingPrice},
+          where: 'id=?',
+          whereArgs: [id],
+        );
+        await _queueSyncRow(txn, 'batches', id);
+      }
+      return batches.length;
+    });
+  }
+
   /// Returns active stock batches with supplier metadata for cleanup/audit.
   /// Empty supplier values are kept separate so mistaken imports are easy to find.
   Future<List<Map<String, Object?>>> stockBatchesForCleanup(
