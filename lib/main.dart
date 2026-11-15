@@ -383,7 +383,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               const SizedBox(height: 12),
               TextField(
                 controller: controller,
-                autofocus: true,
+                // Avoid autofocus during Dialog route insertion; it can trigger
+                // a FocusScope dependent deactivation assertion on some Flutter builds.
+                autofocus: false,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(
                   labelText: 'ရောင်းဈေးအသစ် (MMK)',
