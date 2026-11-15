@@ -118,11 +118,30 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
       final name = pharmacy is Map
           ? (pharmacy['name']?.toString() ?? 'Hein ဆေးဆိုင်')
           : 'Hein ဆေးဆိုင်';
+      final pharmacyId = row['pharmacy_id'].toString();
       await _saveCloudIdentity(
-        row['pharmacy_id'].toString(),
+        pharmacyId,
         userId: userId,
         name: name,
       );
+      // Each installation keeps its own local UUID; never borrow another
+      // phone's first registered device identity from the Cloud.
+      final deviceId = await _deviceId();
+      final platform = kIsWeb
+          ? 'web'
+          : defaultTargetPlatform == TargetPlatform.windows
+              ? 'windows'
+              : 'android';
+      await Supabase.instance.client.rpc('register_pharmacy_device', params: {
+        'p_pharmacy_id': pharmacyId,
+        'p_device_id': deviceId,
+        'p_device_label': platform == 'android'
+            ? 'Hein Pharmacy Android'
+            : platform == 'windows'
+                ? 'Hein Pharmacy Windows'
+                : 'Hein Pharmacy Web',
+        'p_platform': platform,
+      });
       if (mounted) {
         setState(() {
           pharmacyName = name;
