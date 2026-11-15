@@ -364,6 +364,85 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     }
   }
 
+  Future<void> _editSellingPrice(Map<String, Object?> product) async {
+    final id = (product['id'] as num).toInt();
+    final current = (product['price'] as num?)?.toDouble() ?? 0;
+    final controller = TextEditingController(
+      text: current.toStringAsFixed(current % 1 == 0 ? 0 : 2),
+    );
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('ရောင်းဈေး ပြင်ရန်'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${product['name']}'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'ရောင်းဈေးအသစ် (MMK)',
+                  suffixText: 'MMK',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'ဒီဆေး၏ လက်ရှိ Stock Batch အားလုံးအတွက် ရောင်းဈေးအသစ် သတ်မှတ်မည်။ ယခင်အရောင်းမှတ်တမ်းများ မပြောင်းပါ။',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('မလုပ်တော့ပါ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('ဈေးနှုန်းသိမ်းမည်'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      var raw = controller.text.trim().replaceAll(',', '').replaceAll(' ', '');
+      const burmeseDigits = '၀၁၂၃၄၅၆၇၈၉';
+      for (var i = 0; i < burmeseDigits.length; i++) {
+        raw = raw.replaceAll(burmeseDigits[i], '$i');
+      }
+      final newPrice = double.tryParse(raw);
+      if (newPrice == null || newPrice < 0 || !newPrice.isFinite) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ရောင်းဈေးကို မှန်ကန်စွာ ဖြည့်ပါ')),
+        );
+        return;
+      }
+      final changed = await DatabaseHelper.instance.updateProductSellingPrice(
+        productId: id,
+        sellingPrice: newPrice,
+      );
+      if (!mounted) return;
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('ရောင်းဈေး ပြင်ပြီးပါပြီ။ Batch $changed ခုကို Update လုပ်ပြီး Cloud Sync အတွက် စာရင်းသွင်းထားသည်။')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ရောင်းဈေး ပြင်မရပါ: $e')),
+        );
+      }
+    } finally {
+      controller.dispose();
+    }
+  }
+
   Widget _medicines() => Column(children: [
     Padding(padding: const EdgeInsets.all(12), child: TextField(
       onChanged: (v) => setState(() => search = v),
@@ -376,7 +455,17 @@ class _PharmacyHomeState extends State<PharmacyHome> {
         if (s.data!.isEmpty) return Center(child: Text(t('ဆေးစာရင်း မထည့်ရသေးပါ', 'No medicines imported yet')));
         return ListView.builder(itemCount: s.data!.length, itemBuilder: (context, i) {
           final p = s.data![i];
-          return ListTile(leading: const Icon(Icons.medication), title: Text('${p['name']}'), trailing: Text('${p['qty']}'));
+          final price = (p['price'] as num?)?.toDouble() ?? 0;
+          return ListTile(
+            leading: const Icon(Icons.medication),
+            title: Text('${p['name']}'),
+            subtitle: Text('ရောင်းဈေး: ${price.toStringAsFixed(price % 1 == 0 ? 0 : 2)} MMK  |  လက်ကျန်: ${p['qty']}'),
+            trailing: IconButton(
+              tooltip: 'ရောင်းဈေး ပြင်ရန်',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () => _editSellingPrice(p),
+            ),
+          );
         });
       },
     )),
