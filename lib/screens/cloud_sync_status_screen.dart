@@ -4,8 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database_helper.dart';
-import '../services/android_outbox_sync_service.dart';
-import '../services/android_cloud_pull_service.dart';
+import '../services/cloud_sync_coordinator.dart';
 import '../services/android_catalogue_seed_service.dart';
 import '../services/cloud_data_compatibility_service.dart';
 import 'cloud_mismatch_repair_screen.dart';
@@ -290,14 +289,15 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     if (pulling) return;
     setState(() => pulling = true);
     try {
-      final result = await AndroidCloudPullService.instance.pullAllAvailableData();
+      final coordinated = await CloudSyncCoordinator.instance.pullOnly();
       if (!mounted) return;
-      if (result['status'] == 'busy') {
+      if (coordinated['status'] == 'busy') {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Cloud Data ပြန်ယူခြင်း လုပ်ဆောင်နေပြီးဖြစ်သည်')),
         );
         return;
       }
+      final result = Map<String, dynamic>.from(coordinated['pull'] as Map);
       final results = Map<String, dynamic>.from(result['results'] as Map? ?? {});
       final errors = Map<String, dynamic>.from(result['errors'] as Map? ?? {});
       String countFor(String key, String field) =>
@@ -341,24 +341,16 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
     setState(() => fullSyncing = true);
     try {
-      final push = await AndroidOutboxSyncService.instance.syncPending(limit: 100);
+      final coordinated = await CloudSyncCoordinator.instance.fullSync(limit: 100);
       if (!mounted) return;
-      if (push['status'] == 'busy') {
+      if (coordinated['status'] == 'busy') {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Push Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
+          const SnackBar(content: Text('အခြား Sync လုပ်ငန်းတစ်ခု လုပ်ဆောင်နေပြီးဖြစ်သည်။ ပြီးဆုံးမှ ထပ်ကြိုးစားပါ။')),
         );
         return;
       }
-
-      final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
-      if (!mounted) return;
-      if (pull['status'] == 'busy') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Pull Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
-        );
-        return;
-      }
-
+      final push = Map<String, dynamic>.from(coordinated['push'] as Map? ?? {});
+      final pull = Map<String, dynamic>.from(coordinated['pull'] as Map? ?? {});
       final results = Map<String, dynamic>.from(pull['results'] as Map? ?? {});
       final errors = Map<String, dynamic>.from(pull['errors'] as Map? ?? {});
       int sumField(String field) => results.values.fold<int>(0, (sum, value) {
@@ -624,10 +616,11 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     if (syncing) return;
     setState(() => syncing = true);
     try {
-      final result = await AndroidOutboxSyncService.instance.syncPending();
+      final coordinated = await CloudSyncCoordinator.instance.pushOnly();
       if (!mounted) return;
-      final message = result['status'] == 'busy'
-          ? 'Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်'
+      final result = Map<String, dynamic>.from(coordinated['push'] as Map? ?? {});
+      final message = coordinated['status'] == 'busy'
+          ? 'အခြား Sync လုပ်ငန်းတစ်ခု လုပ်ဆောင်နေပြီးဖြစ်သည်'
           : 'ပို့ပြီး: ${result['sent']} ခု၊ မအောင်မြင်: ${result['failed']} ခု၊ '
             'ယာယီစောင့်ဆိုင်း: ${result['deferred']} ခု';
       ScaffoldMessenger.of(context).showSnackBar(
@@ -851,9 +844,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             const Text('Cloud မှ Data ပြန်ယူခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
-              'Cloud မှ ပြန်ယူနိုင်သော ဆေးစာရင်း၊ Supplier၊ Stock Batch၊ အသုံးစရိတ်၊ Stock Movement နှင့် Stock Adjustment မှတ်တမ်းများကို အစဉ်လိုက် တစ်ကြိမ်တည်း ပြန်ယူပါမည်။ '
+              'Cloud မှ ဆေးစာရင်း၊ Supplier၊ Barcode၊ Stock Batch၊ အရောင်း/အဝယ်ဘောင်ချာ၊ အသုံးစရိတ်၊ Stock Movement နှင့် Stock Adjustment မှတ်တမ်းများကို အစဉ်လိုက် ပြန်ယူပါမည်။ '
               'မပြီးသေးသော Local ပြင်ဆင်ချက်များကို အစားမထိုးဘဲ Conflict အဖြစ် ထိန်းသိမ်းပြီး ထပ်မံနှိပ်လည်း UUID ဖြင့် ထပ်မပွားစေပါ။ '
-              'လက်ရှိ Cloud Pull မချိတ်ဆက်ရသေးသော အရောင်း/အဝယ်ဘောင်ချာများကို ဤလုပ်ဆောင်ချက်က မယူသေးပါ။',
+              'အရောင်း/အဝယ်ဘောင်ချာများကို မှတ်တမ်းအဖြစ်သာ ပြန်ယူပြီး လက်ကျန် Qty ကို ထပ်မံပြောင်းလဲခြင်း မလုပ်ပါ။',
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -866,7 +859,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           ],
         ))),
         const SizedBox(height: 12),
-        const SizedBox(height: 12),
 
         const Text('Sync Queue', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
@@ -874,7 +866,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('ပို့ရန်ကျန်', '${status['pending'] ?? 0}'),
           _line('Conflict', '${status['conflicts'] ?? 0}'),
         ])),
-        const SizedBox(height: 12),
         const SizedBox(height: 12),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
