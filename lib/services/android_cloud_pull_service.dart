@@ -1244,10 +1244,6 @@ class AndroidCloudPullService {
 
 
   /// Converts an explicit Cloud instant into this device's local wall-clock
-  /// timestamp. Local SQLite date-range queries intentionally use local time
-  /// strings, so storing UTC strings here would shift late-night sales to the
-  /// previous calendar day on devices outside UTC.
-  /// Converts an explicit Cloud instant into this device's local wall-clock
   /// timestamp. Local SQLite date-range queries use local time strings, so
   /// storing UTC strings here shifts some sales to the previous calendar day.
   String _cloudTimestampToLocalWallTime(Object? value) {
@@ -1375,7 +1371,8 @@ class AndroidCloudPullService {
         final receipt = (remote['receipt_number'] ?? '').toString().trim();
         final total = (remote['total'] as num?)?.toDouble();
         final profit = (remote['profit'] as num?)?.toDouble();
-        final createdAt = (remote['created_at'] ?? '').toString();
+        final cloudCreatedAt = (remote['created_at'] ?? '').toString();
+        final createdAt = _cloudTimestampToLocalWallTime(cloudCreatedAt);
         if (cloudId.isEmpty || receipt.isEmpty || total == null || total < 0 ||
             profit == null || createdAt.isEmpty ||
             (remote['sync_state'] ?? 'confirmed') != 'confirmed') {
@@ -1434,7 +1431,8 @@ class AndroidCloudPullService {
             inserted++;
           } else {
             saleId=(local['id'] as num).toInt();
-            final same = _sameTimestamp(local['created_at'], createdAt) &&
+            final localCreatedAt = _cloudTimestampToLocalWallTime(local['created_at']);
+            final same = _sameTimestamp(localCreatedAt, createdAt) &&
                 _sameNumber(local['total'], total) &&
                 _sameText(local['receipt_number'], receipt) &&
                 _sameNumber(local['profit'], profit);
@@ -1443,6 +1441,9 @@ class AndroidCloudPullService {
                   'Cloud/Local Sale Header အချက်အလက် မတူညီပါ');
               conflicts++;
               return;
+            }
+            if ((local['created_at'] ?? '').toString() != createdAt) {
+              await txn.update('sales', {'created_at': createdAt, 'sync_updated_at': createdAt}, where: 'id = ?', whereArgs: [saleId]);
             }
             await _resolveMatchingHeaderConflicts(
               txn,
