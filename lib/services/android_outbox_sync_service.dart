@@ -294,6 +294,25 @@ class AndroidOutboxSyncService {
     });
   }
 
+  Future<void> _recordOutboxConflict(
+    dynamic db,
+    Map<String, Object?> entry,
+    Map<String, dynamic> serverResult,
+  ) async {
+    final operationUuid = (entry['operation_uuid'] ?? '').toString();
+    final entityType = (entry['entity_type'] ?? '').toString();
+    final entityUuid = (entry['entity_uuid'] ?? '').toString();
+    await db.insert('sync_conflicts', {
+      'operation_uuid': operationUuid,
+      'entity_type': entityType,
+      'entity_uuid': entityUuid,
+      'local_payload': entry['payload']?.toString() ?? '{}',
+      'server_payload': jsonEncode(serverResult),
+      'reason': (serverResult['reason'] ?? serverResult['status'] ?? 'Cloud rejected operation').toString(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
   Future<Map<String, dynamic>> syncPending({int limit = 50}) async {
     if (_running) {
       return {'status': 'busy', 'sent': 0, 'failed': 0, 'deferred': 0};
@@ -455,6 +474,7 @@ class AndroidOutboxSyncService {
               await db.update('sync_outbox', {
                 'status': 'conflict', 'last_error': jsonEncode(result),
               }, where: 'id = ?', whereArgs: [outboxId]);
+              await _recordOutboxConflict(db, Map<String, Object?>.from(entry), result);
             }
           } catch (e) {
             failed++;
@@ -483,6 +503,7 @@ class AndroidOutboxSyncService {
                 'status': 'conflict',
                 'last_error': jsonEncode(result),
               }, where: 'id = ?', whereArgs: [outboxId]);
+              await _recordOutboxConflict(db, Map<String, Object?>.from(entry), result);
             }
           } catch (e) {
             failed++;
