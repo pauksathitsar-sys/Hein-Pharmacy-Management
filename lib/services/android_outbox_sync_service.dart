@@ -685,8 +685,10 @@ class AndroidOutboxSyncService {
               'category': category,
               'amount': amount,
               'description': row['description'],
-              'created_at': row['created_at'],
-              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              // Expense timestamps are local wall time in SQLite; PostgreSQL
+              // timestamptz must receive an explicit UTC instant.
+              'created_at': _toUtcIso8601(row['created_at']),
+              'updated_at': _toUtcIso8601(row['sync_updated_at'] ?? row['created_at']),
               'deleted_at': row['deleted_at'],
               'version': row['sync_version'] ?? 1,
             });
