@@ -476,6 +476,12 @@ class AndroidCloudPullService {
                 (((local['difference'] as num?)?.toDouble() ?? -1) - difference).abs() < 0.000001 &&
                 (local['reason'] ?? '').toString() == reason;
             if (same) {
+              final localCreatedAt = _cloudTimestampToLocalWallTime(local['created_at']);
+              final cloudCreatedAt = _cloudTimestampToLocalWallTime(remote['created_at']);
+              if (localCreatedAt != cloudCreatedAt) {
+                await txn.update('stock_adjustments', {'created_at': cloudCreatedAt},
+                    where: 'id = ?', whereArgs: [local['id']]);
+              }
               unchanged++;
             } else {
               await _recordConflict(txn, 'stock_adjustments', cloudId,
@@ -1591,14 +1597,19 @@ class AndroidCloudPullService {
             inserted++;
           } else {
             purchaseId=(local['id'] as num).toInt();
+            final localCreatedAt = _cloudTimestampToLocalWallTime(local['created_at']);
             final same = _sameText(local['supplier'], supplierName) &&
-              _sameTimestamp(local['created_at'], createdAt) &&
+              _sameTimestamp(localCreatedAt, createdAt) &&
               _sameNumber(local['total'], total);
             if (!same) {
               await _recordConflict(txn, 'purchase_headers', cloudId, local, remote,
                 'Cloud/Local Purchase Header အချက်အလက် မတူညီပါ');
               conflicts++;
               return;
+            }
+            if ((local['created_at'] ?? '').toString() != createdAt) {
+              await txn.update('purchase_headers', {'created_at': createdAt},
+                  where: 'id = ?', whereArgs: [purchaseId]);
             }
             await _resolveMatchingHeaderConflicts(
               txn,
