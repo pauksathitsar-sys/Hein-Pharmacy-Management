@@ -69,5 +69,5 @@ begin
 end;
 $$;
 
-revoke all on function public.update_pharmacy_batch_selling_price(uuid, uuid, uuid, numeric, timestamptz) from public;
+revoke all on function public.update_pharmacy_batch_selling_price(uuid, uuid, uuid, numeric, timestamptz) from public, anon;
 grant execute on function public.update_pharmacy_batch_selling_price(uuid, uuid, uuid, numeric, timestamptz) to authenticated;
