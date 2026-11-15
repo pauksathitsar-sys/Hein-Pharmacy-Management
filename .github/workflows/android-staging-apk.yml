@@ -225,3 +225,43 @@ jobs:
           name: hein-pharmacy-staging-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 14
+
+  build-windows:
+    name: Build Hein Pharmacy for Windows laptop
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Windows desktop runner
+        run: flutter create --platforms=windows --project-name hein_pharmacy_management --org com.example .
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze Windows target
+        run: flutter analyze --no-fatal-infos
+      - name: Build Windows release
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SUPABASE_URL) -or [string]::IsNullOrWhiteSpace($env:SUPABASE_ANON_KEY)) {
+            throw "Staging Supabase secrets are required."
+          }
+          flutter build windows --release --dart-define=SUPABASE_URL="$env:SUPABASE_URL" --dart-define=SUPABASE_ANON_KEY="$env:SUPABASE_ANON_KEY"
+      - name: Package Windows application
+        run: |
+          @"
+          Hein Pharmacy Windows
+          1. Extract the complete ZIP folder.
+          2. Run hein_pharmacy_management.exe.
+          3. Keep all DLL and data files beside the EXE.
+          4. Sign in using the same pharmacy account as the Android phones.
+          "@ | Set-Content build/windows/README.txt
+          Compress-Archive -Path build/windows/x64/runner/Release/*,build/windows/README.txt -DestinationPath hein-pharmacy-windows.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-windows-release
+          path: hein-pharmacy-windows.zip
+          retention-days: 14
