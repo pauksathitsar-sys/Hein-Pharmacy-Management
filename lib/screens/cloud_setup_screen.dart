@@ -58,11 +58,18 @@ class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObse
         for (final row in rows)
           row['key'].toString(): (row['value'] ?? '').toString(),
       };
-      // Do not auto-upload an unreviewed first catalogue. The owner must
-      // complete the explicit initial seed step before background sync starts.
       if ((state['pharmacy_id'] ?? '').isEmpty ||
-          (state['device_uuid'] ?? '').isEmpty ||
-          (state['catalogue_seed_completed_at'] ?? '').isEmpty) return;
+          (state['device_uuid'] ?? '').isEmpty) return;
+      // A second phone has no local seed marker. Enable auto-sync only after
+      // the shared Cloud catalogue exists, so an empty new pharmacy is never
+      // populated from an unreviewed device in the background.
+      final cloudProducts = await Supabase.instance.client
+          .from('products').select('id')
+          .eq('pharmacy_id', state['pharmacy_id']!).limit(1);
+      if (cloudProducts.isEmpty) return;
+      // Pull first to avoid pushing stale local catalogue snapshots, then
+      // dispatch queued atomic transactions and pull accepted changes again.
+      await AndroidCloudPullService.instance.pullAllAvailableData();
       await AndroidOutboxSyncService.instance.syncPending();
       await AndroidCloudPullService.instance.pullAllAvailableData();
     } catch (_) {
