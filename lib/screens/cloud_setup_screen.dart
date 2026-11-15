@@ -7,8 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sqflite/sqflite.dart';
 import '../database/database_helper.dart';
-import '../services/android_outbox_sync_service.dart';
-import '../services/android_cloud_pull_service.dart';
+import '../services/cloud_sync_coordinator.dart';
 import '../main.dart';
 
 class CloudSetupGate extends StatefulWidget {
@@ -75,11 +74,8 @@ class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObse
           .from('products').select('id')
           .eq('pharmacy_id', state['pharmacy_id']!).limit(1);
       if (cloudProducts.isEmpty) return;
-      // Pull first to avoid pushing stale local catalogue snapshots, then
-      // dispatch queued atomic transactions and pull accepted changes again.
-      await AndroidCloudPullService.instance.pullAllAvailableData();
-      await AndroidOutboxSyncService.instance.syncPending();
-      await AndroidCloudPullService.instance.pullAllAvailableData();
+      // A single coordinator serializes this workflow against manual Sync actions.
+      await CloudSyncCoordinator.instance.autoSync();
     } catch (_) {
       // Keep offline-first use uninterrupted; diagnostics remain available
       // from the Cloud Sync screen when the network is restored.
