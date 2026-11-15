@@ -43,5 +43,5 @@ begin
 end;
 $$;
 
-revoke all on function public.register_pharmacy_device(uuid, uuid, text, text) from public;
+revoke all on function public.register_pharmacy_device(uuid, uuid, text, text) from public, anon;
 grant execute on function public.register_pharmacy_device(uuid, uuid, text, text) to authenticated;
