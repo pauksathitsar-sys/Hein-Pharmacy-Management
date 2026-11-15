@@ -50,13 +50,14 @@ jobs:
           (res / "drawable").mkdir(parents=True, exist_ok=True)
           (res / "mipmap-anydpi-v26").mkdir(parents=True, exist_ok=True)
           (res / "drawable/ic_hein_launcher_background.xml").write_text("""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-            <gradient android:startColor="#9AF0A5" android:centerColor="#4DD6C7" android:endColor="#32B9E8" android:angle="135" />
+            <solid android:color="#9AF0A5" />
           </shape>""")
           (res / "drawable/ic_hein_launcher_foreground.xml").write_text("""<vector xmlns:android="http://schemas.android.com/apk/res/android"
             android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
             <path android:pathData="M42,17 L66,17 Q72,17 72,23 L72,42 L87,42 Q93,42 93,48 L93,60 Q93,66 87,66 L72,66 L72,85 Q72,91 66,91 L42,91 Q36,91 36,85 L36,66 L21,66 Q15,66 15,60 L15,48 Q15,42 21,42 L36,42 L36,23 Q36,17 42,17 Z"
               android:fillColor="#FFFFFF" />
-            <path android:pathData="M45,54 L54,63 L73,43" android:fillColor="#00000000" android:strokeColor="#087F83" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+            <path android:pathData="M38,54 C38,45 45,38 54,38 L68,38 C77,38 84,45 84,54 C84,63 77,70 68,70 L54,70 C45,70 38,63 38,54 Z" android:fillColor="#087F83" android:strokeColor="#FFFFFF" android:strokeWidth="2" />
+            <path android:pathData="M61,40 L61,68" android:strokeColor="#FFFFFF" android:strokeWidth="2" android:strokeLineCap="round" />
           </vector>""")
           adaptive = """<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
             <background android:drawable="@drawable/ic_hein_launcher_background" />
@@ -72,28 +73,27 @@ jobs:
             folder.mkdir(parents=True, exist_ok=True)
             im = Image.new("RGB", (size, size))
             px = im.load()
-            c1, c2, c3 = (154,240,165), (77,214,199), (50,185,232)
+            # Solid pale-green background requested for the Hein pharmacy icon.
             for y in range(size):
               for x in range(size):
-                t = (x+y)/(2*(size-1))
-                if t < .5:
-                  u=t*2; a,b=c1,c2
-                else:
-                  u=(t-.5)*2; a,b=c2,c3
-                px[x,y]=tuple(round(a[i]*(1-u)+b[i]*u) for i in range(3))
+                px[x,y]=(154,240,165)
             d=ImageDraw.Draw(im)
             margin=size*.22
             left=margin; top=margin; right=size-margin; bottom=size-margin
-            width=max(2,int(size*.10))
-            # Bold white medical cross, dark-teal check mark.
+            # White medical cross with a teal capsule and white center seam.
             d.rounded_rectangle((left+size*.22,top,right-size*.22,bottom),radius=int(size*.06),fill="white")
             d.rounded_rectangle((left,top+size*.22,right,bottom-size*.22),radius=int(size*.06),fill="white")
-            d.line([(size*.39,size*.52),(size*.48,size*.61),(size*.66,size*.40)],fill="#087F83",width=width,joint="curve")
+            pill_box=(size*.31,size*.43,size*.69,size*.57)
+            d.rounded_rectangle(pill_box,radius=int(size*.07),fill="#087F83",outline="white",width=max(1,int(size*.012)))
+            d.line([(size*.50,size*.44),(size*.50,size*.56)],fill="white",width=max(1,int(size*.012)))
             im.save(folder/"ic_launcher.png")
             im.save(folder/"ic_launcher_round.png")
           
           manifest = root / "AndroidManifest.xml"
           text = manifest.read_text()
+          text = re.sub(r'android:label="[^"]+"', 'android:label="ဟိန်းဆေးဆိုင်"', text, count=1)
+          if 'android:label=' not in text:
+            text = text.replace('<application', '<application android:label="ဟိန်းဆေးဆိုင်"', 1)
           text = re.sub(r'android:icon="[^"]+"', 'android:icon="@mipmap/ic_launcher"', text, count=1)
           if 'android:roundIcon=' in text:
             text = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@mipmap/ic_launcher_round"', text, count=1)
