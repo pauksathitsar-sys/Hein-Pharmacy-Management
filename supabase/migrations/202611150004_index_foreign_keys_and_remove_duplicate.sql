@@ -32,3 +32,16 @@ $$;
 
 -- This index is identical to the pharmacies primary-key index.
 drop index if exists public.pharmacies_id_tenant_uidx;
+
+-- Evaluate the JWT user ID once per statement in the device RLS policy.
+drop policy if exists "members manage own devices" on public.devices;
+create policy "members manage own devices" on public.devices
+for all
+using (
+  public.is_pharmacy_member(pharmacy_id)
+  and user_id = (select auth.uid())
+)
+with check (
+  public.is_pharmacy_member(pharmacy_id)
+  and user_id = (select auth.uid())
+);
