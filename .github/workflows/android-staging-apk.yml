@@ -239,6 +239,9 @@ jobs:
         run: flutter create --platforms=windows --project-name hein_pharmacy_management --org com.example .
       - name: Install dependencies
         run: flutter pub get
+      - name: Remove Flutter-generated sample test for legacy Material app
+        run: if (Test-Path test/widget_test.dart) { Remove-Item test/widget_test.dart -Force }
+        shell: pwsh
       - name: Analyze Windows target
         run: flutter analyze --no-fatal-infos
       - name: Build Windows release
