@@ -369,7 +369,7 @@ class AndroidCloudPullService {
           final values = <String, Object?>{
             'cloud_uuid': cloudId, 'category': category, 'amount': amount,
             'description': remote['description'],
-            'created_at': remote['created_at']?.toString(),
+            'created_at': _cloudTimestampToLocalWallTime(remote['created_at']),
             'deleted_at': remote['deleted_at']?.toString(),
             'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
             'sync_status': 'synced',
@@ -493,7 +493,7 @@ class AndroidCloudPullService {
             'counted_qty': countedQty,
             'difference': difference,
             'reason': reason,
-            'created_at': remote['created_at'].toString(),
+            'created_at': _cloudTimestampToLocalWallTime(remote['created_at']),
             'sync_status': 'synced',
             'sync_updated_at': remote['created_at'].toString(),
           };
@@ -586,7 +586,7 @@ class AndroidCloudPullService {
           final values = <String, Object?>{
             'cloud_uuid': cloudId, 'product_id': productId, 'batch_id': batchId,
             'kind': kind, 'qty': qty,
-            'created_at': remote['created_at']?.toString(),
+            'created_at': _cloudTimestampToLocalWallTime(remote['created_at']),
             'sync_status': 'synced',
             'sync_updated_at': remote['created_at']?.toString(),
           };
@@ -1542,7 +1542,7 @@ class AndroidCloudPullService {
           ? (remote['supplier_name_snapshot'] ?? '').toString()
           : (supplierNames[supplierId] ?? '');
         final total=(remote['total'] as num?)?.toDouble();
-        final createdAt=(remote['created_at'] ?? '').toString();
+        final createdAt=_cloudTimestampToLocalWallTime(remote['created_at']);
         if(cloudId.isEmpty || total==null || total<0 || createdAt.isEmpty ||
             (supplierId.isNotEmpty && supplierName.isEmpty)) {
           conflicts++; continue;
