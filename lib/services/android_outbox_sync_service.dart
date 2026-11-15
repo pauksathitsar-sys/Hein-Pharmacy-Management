@@ -25,7 +25,7 @@ class AndroidOutboxSyncService {
     return parsed.toUtc().toIso8601String();
   }
 
-  static const _directTables = <String>{'suppliers', 'products', 'batches', 'expenses'};
+  static const _directTables = <String>{'suppliers', 'products', 'expenses'};
 
 
   Future<Map<String, dynamic>> _syncSale(
@@ -480,6 +480,65 @@ class AndroidOutboxSyncService {
                 'status': 'conflict',
                 'last_error': jsonEncode(result),
               }, where: 'id = ?', whereArgs: [outboxId]);
+            }
+          } catch (e) {
+            failed++;
+            await db.update('sync_outbox', {
+              'status': 'failed',
+              'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1,
+              'last_error': e.toString(),
+            }, where: 'id = ?', whereArgs: [outboxId]);
+          }
+          continue;
+        }
+        if (table == 'batches') {
+          await db.update('sync_outbox', {'status': 'in_progress'},
+              where: 'id = ?', whereArgs: [outboxId]);
+          try {
+            final decoded = jsonDecode(entry['payload'].toString());
+            if (decoded is! Map) {
+              throw const FormatException('Batch outbox payload ပုံစံ မမှန်ပါ');
+            }
+            final row = Map<String, dynamic>.from(decoded);
+            final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
+            final sellingPrice = (row['selling_price'] as num?)?.toDouble();
+            if (cloudId.isEmpty || sellingPrice == null ||
+                !sellingPrice.isFinite || sellingPrice < 0) {
+              throw StateError('Batch Cloud ID သို့မဟုတ် ရောင်းဈေး မမှန်ပါ');
+            }
+            final response = await client.rpc('update_pharmacy_batch_selling_price', params: {
+              'p_pharmacy_id': pharmacyId,
+              'p_device_id': deviceId,
+              'p_batch_id': cloudId,
+              'p_selling_price': sellingPrice,
+              'p_updated_at': _toUtcIso8601(row['sync_updated_at'] ?? row['created_at']),
+            });
+            final result = Map<String, dynamic>.from(response as Map);
+            if (result['status'] != 'accepted') {
+              failed++;
+              await db.transaction((txn) async {
+                await txn.update('sync_outbox', {
+                  'status': 'conflict', 'last_error': jsonEncode(result),
+                }, where: 'id = ?', whereArgs: [outboxId]);
+                await txn.insert('sync_conflicts', {
+                  'operation_uuid': entry['operation_uuid'],
+                  'entity_type': 'batches',
+                  'entity_uuid': cloudId,
+                  'local_payload': entry['payload'],
+                  'server_payload': jsonEncode(result),
+                  'reason': (result['reason'] ?? 'Batch selling price conflict').toString(),
+                  'created_at': DateTime.now().toUtc().toIso8601String(),
+                }, conflictAlgorithm: ConflictAlgorithm.ignore);
+              });
+            } else {
+              await db.transaction((txn) async {
+                await txn.update('sync_outbox', {
+                  'status': 'synced', 'last_error': null,
+                }, where: 'id = ?', whereArgs: [outboxId]);
+                await txn.update('batches', {'sync_status': 'synced'},
+                    where: 'cloud_uuid = ?', whereArgs: [cloudId]);
+              });
+              sent++;
             }
           } catch (e) {
             failed++;
