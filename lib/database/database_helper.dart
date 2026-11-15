@@ -371,7 +371,12 @@ class DatabaseHelper {
     final db = await database;
     final products = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
     final low = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM (SELECT p.id FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock)')) ?? 0;
-    final expiry = Sqflite.firstIntValue(await db.rawQuery("SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date('now','+90 days')")) ?? 0;
+    final expiryCutoff = DateTime.now().add(const Duration(days: 90));
+    final expiryCutoffDate = '${expiryCutoff.year.toString().padLeft(4, '0')}-${expiryCutoff.month.toString().padLeft(2, '0')}-${expiryCutoff.day.toString().padLeft(2, '0')}';
+    final expiry = Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date(?)',
+      [expiryCutoffDate],
+    )) ?? 0;
     final now = DateTime.now();
     final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
     final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
@@ -601,6 +606,8 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> alerts() async {
     final db = await database;
+    final expiryCutoff = DateTime.now().add(const Duration(days: 90));
+    final expiryCutoffDate = '${expiryCutoff.year.toString().padLeft(4, '0')}-${expiryCutoff.month.toString().padLeft(2, '0')}-${expiryCutoff.day.toString().padLeft(2, '0')}';
     return db.rawQuery("""
       SELECT p.name, 'Low stock' AS type,
         COALESCE(SUM(b.qty),0) AS qty, p.min_stock AS min_stock,
@@ -613,9 +620,9 @@ class DatabaseHelper {
         NULL AS min_stock, b.expiry_date AS expiry_date
       FROM batches b JOIN products p ON p.id=b.product_id
       WHERE b.qty>0 AND b.expiry_date IS NOT NULL
-        AND date(b.expiry_date)<=date('now','+90 days')
+        AND date(b.expiry_date)<=date(?)
       ORDER BY type, name
-    """);
+    """, [expiryCutoffDate]);
   }
 
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
