@@ -6,11 +6,11 @@ import 'package:uuid/uuid.dart';
 
 import '../database/database_helper.dart';
 
-/// Read-only Cloud -> Android catalogue pull.
+/// Conflict-aware Cloud -> local restore service.
 ///
-/// This deliberately pulls only suppliers and products. Stock batches and
-/// transaction ledgers are excluded until their conflict-safe merge rules are
-/// implemented; in particular, this service never overwrites local quantities.
+/// Catalogue, barcode, batch, voucher, expense and stock-ledger pulls are
+/// orchestrated in dependency order by pullAllAvailableData(). Historical
+/// vouchers and ledgers are restored without replaying stock quantity changes.
 class AndroidCloudPullService {
   AndroidCloudPullService._();
   static final instance = AndroidCloudPullService._();
