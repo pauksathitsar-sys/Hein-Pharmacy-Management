@@ -6,6 +6,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sqflite/sqflite.dart';
 import '../database/database_helper.dart';
+import '../services/android_outbox_sync_service.dart';
+import '../services/android_cloud_pull_service.dart';
 import '../main.dart';
 
 class CloudSetupGate extends StatefulWidget {
@@ -15,15 +17,60 @@ class CloudSetupGate extends StatefulWidget {
   State<CloudSetupGate> createState() => _CloudSetupGateState();
 }
 
-class _CloudSetupGateState extends State<CloudSetupGate> {
+class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObserver {
   bool loading = true;
   String? error;
   String? pharmacyName;
+  bool _autoSyncRunning = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkAccount();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_runAutoSync());
+    }
+  }
+
+  Future<void> _runAutoSync() async {
+    if (_autoSyncRunning || !mounted ||
+        Supabase.instance.client.auth.currentUser == null) return;
+    _autoSyncRunning = true;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final rows = await db.query('sync_state',
+        columns: ['key', 'value'],
+        where: 'key IN (?, ?, ?)',
+        whereArgs: ['pharmacy_id', 'device_uuid', 'catalogue_seed_completed_at'],
+      );
+      final state = <String, String>{
+        for (final row in rows)
+          row['key'].toString(): (row['value'] ?? '').toString(),
+      };
+      // Do not auto-upload an unreviewed first catalogue. The owner must
+      // complete the explicit initial seed step before background sync starts.
+      if ((state['pharmacy_id'] ?? '').isEmpty ||
+          (state['device_uuid'] ?? '').isEmpty ||
+          (state['catalogue_seed_completed_at'] ?? '').isEmpty) return;
+      await AndroidOutboxSyncService.instance.syncPending();
+      await AndroidCloudPullService.instance.pullAllAvailableData();
+    } catch (_) {
+      // Keep offline-first use uninterrupted; diagnostics remain available
+      // from the Cloud Sync screen when the network is restored.
+    } finally {
+      _autoSyncRunning = false;
+    }
   }
 
   Future<void> _checkAccount() async {
@@ -142,6 +189,7 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
                 : 'Hein Pharmacy Web',
         'p_platform': platform,
       });
+      unawaited(_runAutoSync());
       if (mounted) {
         setState(() {
           pharmacyName = name;
