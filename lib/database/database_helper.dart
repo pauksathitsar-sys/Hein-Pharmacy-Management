@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:uuid/uuid.dart';
 
 class DatabaseHelper {
@@ -13,6 +14,12 @@ class DatabaseHelper {
 
   Future<Database> get database async {
     if (_db != null) return _db!;
+    if (Platform.isWindows) {
+      // Windows desktop has no native sqflite plugin; use the bundled SQLite
+      // FFI implementation while Android continues using its native driver.
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
     _db = await openDatabase(path, version: 10,
