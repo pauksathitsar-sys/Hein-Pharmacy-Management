@@ -1090,6 +1090,40 @@ class DatabaseHelper {
     });
   }
 
+  Future<List<Map<String, Object?>>> expenseHistory() async {
+    final db = await database;
+    final now = DateTime.now();
+    final monthStart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-01';
+    final nextMonth = DateTime(now.year, now.month + 1, 1);
+    final nextMonthStart = '${nextMonth.year.toString().padLeft(4, '0')}-${nextMonth.month.toString().padLeft(2, '0')}-01';
+    return db.rawQuery("""
+      SELECT id, category, amount, description,
+        CASE
+          WHEN created_at LIKE '%Z'
+            OR created_at LIKE '%+__:__'
+            OR created_at LIKE '%-__:__'
+          THEN datetime(created_at, 'localtime')
+          ELSE created_at
+        END AS local_created_at
+      FROM expenses
+      WHERE date(CASE
+        WHEN created_at LIKE '%Z'
+          OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) >= date(?)
+      AND date(CASE
+        WHEN created_at LIKE '%Z'
+          OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) < date(?)
+      ORDER BY local_created_at DESC, id DESC
+    """, [monthStart, nextMonthStart]);
+  }
+
   // Normalize legacy UTC/offset timestamps to this device's local wall time
   // for date-based reports. Naive timestamps are already local wall times.
   static const String _reportLocalTimestamp = """
