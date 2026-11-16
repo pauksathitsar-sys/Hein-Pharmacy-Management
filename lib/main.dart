@@ -144,11 +144,28 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   }
 
   Future<void> openMenu(String route) async {
-    if (route == 'About' ? const AboutScreen() : route == 'Expiry') {
+    if (route == 'Expiry') {
       setState(() => tab = 2);
       return;
     }
-    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => route == 'Suppliers' ? const SuppliersScreen() : route == 'Backup' ? const BackupScreen() : route == 'Stock Adjustment' ? const StockAdjustmentScreen() : route == 'Data Mismatch Repair' ? const CloudMismatchRepairScreen() : route == 'Cloud Sync' ? const CloudSyncStatusScreen() : OperationsScreen(mode: route)));
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => route == 'About'
+            ? const AboutScreen()
+            : route == 'Suppliers'
+                ? const SuppliersScreen()
+                : route == 'Backup'
+                    ? const BackupScreen()
+                    : route == 'Stock Adjustment'
+                        ? const StockAdjustmentScreen()
+                        : route == 'Data Mismatch Repair'
+                            ? const CloudMismatchRepairScreen()
+                            : route == 'Cloud Sync'
+                                ? const CloudSyncStatusScreen()
+                                : OperationsScreen(mode: route),
+      ),
+    );
     if (mounted && changed == true) setState(() {});
   }
 
