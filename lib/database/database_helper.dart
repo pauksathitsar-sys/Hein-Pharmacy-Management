@@ -1094,11 +1094,11 @@ class DatabaseHelper {
   // for date-based reports. Naive timestamps are already local wall times.
   static const String _reportLocalTimestamp = """
     CASE
-      WHEN created_at LIKE '%Z'
-        OR created_at LIKE '%+__:__'
-        OR created_at LIKE '%-__:__'
-      THEN datetime(created_at, 'localtime')
-      ELSE created_at
+      WHEN s.created_at LIKE '%Z'
+        OR s.created_at LIKE '%+__:__'
+        OR s.created_at LIKE '%-__:__'
+      THEN datetime(s.created_at, 'localtime')
+      ELSE s.created_at
     END
   """;
 
