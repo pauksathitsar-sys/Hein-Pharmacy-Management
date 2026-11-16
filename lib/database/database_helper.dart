@@ -1078,29 +1078,95 @@ class DatabaseHelper {
     });
   }
 
+  // Normalize legacy UTC/offset timestamps to this device's local wall time
+  // for date-based reports. Naive timestamps are already local wall times.
+  static const String _reportLocalTimestamp = """
+    CASE
+      WHEN created_at LIKE '%Z'
+        OR created_at LIKE '%+__:__'
+        OR created_at LIKE '%-__:__'
+      THEN datetime(created_at, 'localtime')
+      ELSE created_at
+    END
+  """;
+
+  Future<List<Map<String, Object?>>> monthlySalesDetails() async {
+    final db = await database;
+    final now = DateTime.now();
+    final monthStart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-01';
+    final next = DateTime(now.year, now.month + 1, 1);
+    final nextMonthStart = '${next.year.toString().padLeft(4, '0')}-${next.month.toString().padLeft(2, '0')}-01';
+    return db.rawQuery("""
+      SELECT s.id AS sale_id, s.receipt_number, s.total AS sale_total,
+        s.profit AS sale_profit,
+        $_reportLocalTimestamp AS local_created_at,
+        p.name AS product_name, si.qty, si.unit_price, si.unit_cost,
+        (si.qty * si.unit_price) AS line_total
+      FROM sales s
+      INNER JOIN sale_items si ON si.sale_id = s.id
+      INNER JOIN products p ON p.id = si.product_id
+      WHERE date(
+        CASE
+          WHEN s.created_at LIKE '%Z'
+            OR s.created_at LIKE '%+__:__'
+            OR s.created_at LIKE '%-__:__'
+          THEN datetime(s.created_at, 'localtime')
+          ELSE s.created_at
+        END
+      ) >= date(?) AND date(
+        CASE
+          WHEN s.created_at LIKE '%Z'
+            OR s.created_at LIKE '%+__:__'
+            OR s.created_at LIKE '%-__:__'
+          THEN datetime(s.created_at, 'localtime')
+          ELSE s.created_at
+        END
+      ) < date(?)
+      ORDER BY local_created_at DESC, s.id DESC, si.id ASC
+    """, [monthStart, nextMonthStart]);
+  }
+
   Future<Map<String, double>> report() async {
     final db = await database;
     final now = DateTime.now();
-    final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
-    final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
-    final monthStart = DateTime(now.year, now.month, 1).toIso8601String();
-    final nextMonthStart = DateTime(now.year, now.month + 1, 1).toIso8601String();
+    String date(int year, int month, int day) =>
+        '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+    final dayStart = date(now.year, now.month, now.day);
+    final dayEndDate = now.add(const Duration(days: 1));
+    final dayEnd = date(dayEndDate.year, dayEndDate.month, dayEndDate.day);
+    final monthStart = date(now.year, now.month, 1);
+    final nextMonth = DateTime(now.year, now.month + 1, 1);
+    final nextMonthStart = date(nextMonth.year, nextMonth.month, 1);
     Future<Map<String, Object?>> totals(String start, String end) async {
       final rows = await db.rawQuery(
         '''SELECT
           COALESCE((SELECT SUM(s.total) FROM sales s
-            WHERE s.created_at>=? AND s.created_at<?),0) AS sales,
+            WHERE date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) >= date(?)
+              AND date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) < date(?)),0) AS sales,
           COALESCE((SELECT SUM((si.unit_price-si.unit_cost)*si.qty)
             FROM sale_items si INNER JOIN sales s ON s.id=si.sale_id
-            WHERE s.created_at>=? AND s.created_at<?),0) AS profit''',
+            WHERE date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) >= date(?)
+              AND date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) < date(?)),0) AS profit''',
         [start, end, start, end]);
       return rows.first;
     }
     final day = await totals(dayStart, dayEnd);
     final month = await totals(monthStart, nextMonthStart);
-    final expenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [dayStart, dayEnd]);
-    final monthExpenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
-    final monthPurchases = await db.rawQuery('SELECT COALESCE(SUM(total),0) AS total FROM purchase_headers WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
+    final expenses = await db.rawQuery('''SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)>=date(?) AND date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)<date(?)''', [dayStart, dayEnd]);
+    final monthExpenses = await db.rawQuery('''SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)>=date(?) AND date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)<date(?)''', [monthStart, nextMonthStart]);
+    final monthPurchases = await db.rawQuery('''SELECT COALESCE(SUM(total),0) AS total FROM purchase_headers WHERE date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)>=date(?) AND date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)<date(?)''', [monthStart, nextMonthStart]);
     final stock = await db.rawQuery('SELECT COALESCE(SUM(b.qty),0) AS qty, COALESCE(SUM(b.qty * COALESCE(b.buying_cost,0)),0) AS value FROM batches b');
     return {
       'sales': (day['sales'] as num).toDouble(), 'profit': (day['profit'] as num).toDouble(),
