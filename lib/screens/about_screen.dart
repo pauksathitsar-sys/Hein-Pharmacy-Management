@@ -78,6 +78,23 @@ class AboutScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
+            Card(
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFE1F7E9),
+                  child: Icon(Icons.phone_rounded, color: _green),
+                ),
+                title: const Text('ဆက်သွယ်ရန်'),
+                subtitle: const Text(
+                  '09777429848',
+                  style: TextStyle(
+                    color: _darkGreen,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ),
             const Center(
               child: Text(
                 'ဟိန်းဆေးဆိုင်',
