@@ -471,6 +471,27 @@ class _OperationsScreenState extends State<OperationsScreen> {
   Widget build(BuildContext context) {
     if (widget.mode == 'Sales') return const MultiSaleScreen();
     if (widget.mode == 'Reports') return reportPage();
+    if (widget.mode == 'Expenses') {
+      return Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: ListView(padding: const EdgeInsets.all(18), children: [
+          field(category, 'အသုံးစရိတ်အမျိုးအစား'),
+          field(amount, 'ငွေပမာဏ (MMK)', type: TextInputType.number),
+          field(description, 'မှတ်ချက်'),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: busy ? null : save,
+            icon: const Icon(Icons.save),
+            label: Text(busy ? 'သိမ်းဆည်းနေသည်...' : 'အသုံးစရိတ် သိမ်းမည်'),
+          ),
+          const Divider(height: 32),
+          Text('အသုံးစရိတ်မှတ်တမ်း',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          expenseHistory(),
+        ]),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: ListView(padding: const EdgeInsets.all(18), children: [
@@ -614,16 +635,75 @@ class _OperationsScreenState extends State<OperationsScreen> {
               ),
             ),
           ],
-        ] else ...[
-          field(category, 'အသုံးစရိတ်အမျိုးအစား'),
-          field(amount, 'ငွေပမာဏ (MMK)', type: TextInputType.number),
-          field(description, 'မှတ်ချက်'),
-        ],
+        ] else ...[],
         const SizedBox(height: 8),
         FilledButton.icon(onPressed: busy ? null : save, icon: const Icon(Icons.save), label: Text(busy ? 'သိမ်းဆည်းနေသည်...' : 'သိမ်းမည်')),
       ]),
     );
   }
+
+  Widget expenseHistory() => FutureBuilder<List<Map<String, Object?>>>(
+    future: DatabaseHelper.instance.expenseHistory(),
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Padding(
+          padding: EdgeInsets.all(20),
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+      if (snapshot.hasError) {
+        return Text('အသုံးစရိတ်မှတ်တမ်း ဖတ်မရပါ: ${snapshot.error}');
+      }
+      final rows = snapshot.data ?? [];
+      if (rows.isEmpty) {
+        return const Card(
+          child: Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('အသုံးစရိတ်မှတ်တမ်း မရှိသေးပါ'),
+          ),
+        );
+      }
+      double total = 0;
+      for (final row in rows) {
+        total += (row['amount'] as num?)?.toDouble() ?? 0;
+      }
+      String two(int n) => n.toString().padLeft(2, '0');
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.account_balance_wallet_outlined),
+            title: const Text('အသုံးစရိတ် စုစုပေါင်း'),
+            subtitle: Text('${rows.length} ကြိမ်'),
+            trailing: Text('${total.toStringAsFixed(0)} MMK',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ),
+        for (final row in rows)
+          Builder(builder: (context) {
+            final timestamp = DateTime.tryParse((row['local_created_at'] ?? '').toString());
+            final dateLabel = timestamp == null
+                ? 'ရက်စွဲမသိ'
+                : '${timestamp.year}-${two(timestamp.month)}-${two(timestamp.day)}';
+            final timeLabel = timestamp == null
+                ? '--:--'
+                : '${two(timestamp.hour)}:${two(timestamp.minute)}';
+            final amountValue = (row['amount'] as num?)?.toDouble() ?? 0;
+            final note = (row['description'] ?? '').toString().trim();
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.receipt_long_outlined),
+                title: Text((row['category'] ?? 'အမျိုးအစားမသတ်မှတ်').toString()),
+                subtitle: Text('$dateLabel  •  $timeLabel'
+                    '${note.isEmpty ? '' : '\\nမှတ်ချက်: $note'}'),
+                isThreeLine: note.isNotEmpty,
+                trailing: Text('${amountValue.toStringAsFixed(0)} MMK',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            );
+          }),
+      ]);
+    },
+  );
 
   Widget reportPage() => Scaffold(
     appBar: AppBar(title: const Text('အစီရင်ခံစာ')),
