@@ -378,10 +378,22 @@ class DatabaseHelper {
       [expiryCutoffDate],
     )) ?? 0;
     final now = DateTime.now();
-    final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
-    final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
+    final dayStart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final tomorrow = now.add(const Duration(days: 1));
+    final dayEnd = '${tomorrow.year.toString().padLeft(4, '0')}-${tomorrow.month.toString().padLeft(2, '0')}-${tomorrow.day.toString().padLeft(2, '0')}';
     final sales = Sqflite.firstIntValue(await db.rawQuery(
-      'SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales WHERE created_at>=? AND created_at<?',
+      """SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales
+      WHERE date(CASE
+        WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) >= date(?) AND date(CASE
+        WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) < date(?)""",
       [dayStart, dayEnd],
     )) ?? 0;
     return {'products': products, 'low': low, 'expiry': expiry, 'sales': sales};
