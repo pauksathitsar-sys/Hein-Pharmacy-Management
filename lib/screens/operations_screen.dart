@@ -630,7 +630,12 @@ class _OperationsScreenState extends State<OperationsScreen> {
     body: FutureBuilder<Map<String, double>>(
       future: DatabaseHelper.instance.report(),
       builder: (context, s) {
-        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        if (s.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (s.hasError || !s.hasData) {
+          return Center(child: Text('အစီရင်ခံစာ ဖတ်မရပါ: ${s.error ?? ''}'));
+        }
         final r = s.data!;
         return ListView(padding: const EdgeInsets.all(18), children: [
           Text('ယနေ့စာရင်း', style: Theme.of(context).textTheme.titleLarge),
@@ -648,10 +653,93 @@ class _OperationsScreenState extends State<OperationsScreen> {
           reportTile('လစဉ်အသုံးစရိတ်', r['monthExpenses']!),
           reportTile('လစဉ် အသုံးစရိတ်နုတ်ပြီး အမြတ်', r['monthProfit']! - r['monthExpenses']!),
           const Divider(height: 28),
+          Text('ယခုလ အရောင်းမှတ်တမ်းအသေးစိတ်',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          FutureBuilder<List<Map<String, Object?>>>(
+            future: DatabaseHelper.instance.monthlySalesDetails(),
+            builder: (context, detailSnapshot) {
+              if (detailSnapshot.connectionState != ConnectionState.done) {
+                return const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (detailSnapshot.hasError) {
+                return Text('အရောင်းမှတ်တမ်း ဖတ်မရပါ: ${detailSnapshot.error}');
+              }
+              final rows = detailSnapshot.data ?? [];
+              if (rows.isEmpty) {
+                return const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text('ယခုလအတွင်း အရောင်းမှတ်တမ်း မရှိသေးပါ'),
+                  ),
+                );
+              }
+              final grouped = <int, List<Map<String, Object?>>>{};
+              for (final row in rows) {
+                final id = (row['sale_id'] as num).toInt();
+                grouped.putIfAbsent(id, () => []).add(row);
+              }
+              return Column(
+                children: grouped.entries.map((entry) {
+                  final items = entry.value;
+                  final sale = items.first;
+                  final timestamp = DateTime.tryParse(
+                    (sale['local_created_at'] ?? '').toString(),
+                  );
+                  String two(int value) => value.toString().padLeft(2, '0');
+                  final dateLabel = timestamp == null
+                      ? 'ရက်စွဲမသိ'
+                      : '${timestamp.year}-${two(timestamp.month)}-${two(timestamp.day)}';
+                  final timeLabel = timestamp == null
+                      ? '--:--'
+                      : '${two(timestamp.hour)}:${two(timestamp.minute)}';
+                  final total = (sale['sale_total'] as num?)?.toDouble() ?? 0;
+                  return Card(
+                    child: ExpansionTile(
+                      key: PageStorageKey('monthly-sale-${entry.key}'),
+                      title: Text('$dateLabel  •  $timeLabel',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        '${sale['receipt_number'] ?? ''}  |  ${total.toStringAsFixed(0)} MMK',
+                      ),
+                      children: [
+                        for (final item in items)
+                          ListTile(
+                            dense: true,
+                            title: Text('${item['product_name'] ?? 'ဆေးအမည်မသိ'}'),
+                            subtitle: Text(
+                              'အရေအတွက်: ${item['qty']} × ${((item['unit_price'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)} MMK',
+                            ),
+                            trailing: Text(
+                              '${((item['line_total'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)} MMK',
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: Text('ဘောင်ချာစုစုပေါင်း: ${total.toStringAsFixed(0)} MMK'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              );
+            },
+          ),
+          const Divider(height: 28),
           Text('လက်ရှိ Stock တန်ဖိုး', style: Theme.of(context).textTheme.titleLarge),
           reportTile('လက်ကျန်အရေအတွက်', r['stockQty']!),
           reportTile('ဝယ်ဈေးအခြေခံ Stock တန်ဖိုး', r['stockValue']!),
-          const Padding(padding: EdgeInsets.only(top: 12), child: Text('မှတ်ချက် - အမြတ်ကို ရောင်းချခဲ့သော Batch တစ်ခုချင်းစီ၏ ဝယ်ဈေးအပေါ်တွက်ချက်ထားသည်။')),
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: Text('မှတ်ချက် - အမြတ်ကို ရောင်းချခဲ့သော Batch တစ်ခုချင်းစီ၏ ဝယ်ဈေးအပေါ်တွက်ချက်ထားသည်။'),
+          ),
         ]);
       },
     ),
