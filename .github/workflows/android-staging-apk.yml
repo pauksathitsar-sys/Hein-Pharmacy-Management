@@ -280,7 +280,48 @@ jobs:
           $release = "build\\windows\\x64\\runner\\Release"
           Copy-Item (Join-Path $crt "*.dll") $release -Force
           Write-Host "Bundled Visual C++ runtime DLLs from $crt"
-      - name: Package Windows application
+      - name: Package Windows application and create installer with shortcuts
+        shell: pwsh
+        run: |
+          @"
+          Hein Pharmacy Windows
+          Install using HeinPharmacySetup.exe. The installer creates Desktop and Start Menu shortcuts.
+          "@ | Set-Content build/windows/README.txt
+          choco install innosetup --no-progress -y
+          @"
+          [Setup]
+          AppId={{D7A3C0B1-75D1-4B5B-AE10-HEINPHARMACY01}
+          AppName=ဟိန်းဆေးဆိုင်
+          AppVersion=1.0.0
+          AppPublisher=Hein Pharmacy
+          DefaultDirName={autopf}\Hein Pharmacy
+          DefaultGroupName=ဟိန်းဆေးဆိုင်
+          OutputDir=.
+          OutputBaseFilename=HeinPharmacySetup
+          ArchitecturesInstallIn64BitMode=x64
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          UninstallDisplayIcon={app}\hein_pharmacy_management.exe
+
+          [Files]
+          Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\ဟိန်းဆေးဆိုင်"; Filename: "{app}\hein_pharmacy_management.exe"; WorkingDir: "{app}"
+          Name: "{autodesktop}\ဟိန်းဆေးဆိုင်"; Filename: "{app}\hein_pharmacy_management.exe"; WorkingDir: "{app}"
+
+          [Run]
+          Filename: "{app}\hein_pharmacy_management.exe"; Description: "ဟိန်းဆေးဆိုင် ဖွင့်ရန်"; Flags: postinstall nowait skipifsilent
+          "@ | Set-Content hein-pharmacy.iss -Encoding UTF8
+          & "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe" hein-pharmacy.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
+          Compress-Archive -Path build/windows/x64/runner/Release/*,build/windows/README.txt -DestinationPath hein-pharmacy-windows.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-windows-installer
+          path: HeinPharmacySetup.exe
+          retention-days: 14
         run: |
           @"
           Hein Pharmacy Windows
