@@ -322,3 +322,8 @@ jobs:
           name: hein-pharmacy-windows-installer
           path: HeinPharmacySetup.exe
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-windows-release
+          path: hein-pharmacy-windows.zip
+          retention-days: 14
