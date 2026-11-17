@@ -984,7 +984,7 @@ class DatabaseHelper {
         ), 0) AS purchase_total
       FROM supplier_names n
       LEFT JOIN suppliers s ON LOWER(TRIM(s.name)) = LOWER(n.name)
-      LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name)
+      LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name) AND b.deleted_at IS NULL
       WHERE n.name LIKE ? COLLATE NOCASE
       GROUP BY n.name
       ORDER BY n.name COLLATE NOCASE
@@ -1000,7 +1000,7 @@ class DatabaseHelper {
         COALESCE(SUM(b.qty), 0) AS stock_qty,
         COALESCE((
           SELECT bx.buying_cost FROM batches bx
-          WHERE bx.product_id = p.id
+          WHERE bx.product_id = p.id AND bx.deleted_at IS NULL
             AND LOWER(TRIM(COALESCE(bx.supplier, ''))) = LOWER(TRIM(?))
           ORDER BY bx.created_at DESC, bx.id DESC LIMIT 1
         ), 0) AS buying_cost,
@@ -1014,7 +1014,8 @@ class DatabaseHelper {
         COUNT(DISTINCT b.id) AS batch_count
       FROM batches b
       INNER JOIN products p ON p.id = b.product_id
-      WHERE LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
+      WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
       GROUP BY p.id, p.name
       ORDER BY p.name COLLATE NOCASE
     """, [supplierName, supplierName, supplierName]);
