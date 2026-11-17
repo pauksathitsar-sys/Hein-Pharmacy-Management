@@ -290,7 +290,7 @@ jobs:
           choco install innosetup --no-progress -y
           @"
           [Setup]
-          AppId={{D7A3C0B1-75D1-4B5B-AE10-HEINPHARMACY01}
+          AppId={{D7A3C0B1-75D1-4B5B-AE10-1E1F2A3B4C5D}
           AppName=ဟိန်းဆေးဆိုင်
           AppVersion=1.0.0
           AppPublisher=Hein Pharmacy
