@@ -1,0 +1,55 @@
+name: Build iOS Staging (Unsigned)
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'staging/**'
+concurrency:
+  group: ios-staging-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build-ios:
+    name: Build Hein Pharmacy for iOS (unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Validate staging configuration
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$SUPABASE_URL" != "https://fxtprfanszhvomplfjwh.supabase.co" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Valid staging Supabase secrets are required."
+            exit 1
+          fi
+      - name: Generate iOS project
+        run: flutter create --platforms=ios --project-name hein_pharmacy_management --org com.example .
+      - name: Install Flutter dependencies
+        run: flutter pub get
+      - name: Analyze Dart source
+        run: flutter analyze --no-fatal-infos
+      - name: Build unsigned iOS app against staging Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          flutter build ios --release --no-codesign \
+            --build-number="$((100000 + ${{ github.run_number }}))" \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+      - name: Package unsigned iOS app for review
+        run: |
+          cd build/ios/iphoneos
+          ditto -c -k --sequesterRsrc --keepParent Runner.app hein-pharmacy-ios-unsigned.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-ios-unsigned-app
+          path: build/ios/iphoneos/hein-pharmacy-ios-unsigned.zip
+          retention-days: 14
