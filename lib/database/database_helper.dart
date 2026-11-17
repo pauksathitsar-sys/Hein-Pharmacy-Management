@@ -263,7 +263,7 @@ class DatabaseHelper {
     final snapshot = <String, Object?>{
       'format': 'hein-pharmacy-backup',
       'format_version': 1,
-      'database_version': 9,
+      'database_version': 10,
       'created_at': DateTime.now().toUtc().toIso8601String(),
       'tables': <String, Object?>{},
     };
@@ -295,7 +295,7 @@ class DatabaseHelper {
     if (decoded is! Map<String, dynamic> ||
         decoded['format'] != 'hein-pharmacy-backup' ||
         decoded['format_version'] != 1 ||
-        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8 || decoded['database_version'] == 9) ||
+        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8 || decoded['database_version'] == 9 || decoded['database_version'] == 10) ||
         decoded['tables'] is! Map<String, dynamic>) {
       throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
     }
