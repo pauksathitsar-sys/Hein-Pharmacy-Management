@@ -107,7 +107,6 @@ class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObse
       // Read the last successfully authenticated pharmacy identity locally
       // before making any network request. This lets an already-registered
       // device open its local database while offline.
-      final db = await DatabaseHelper.instance.database;
       final cachedRows = await db.query(
         'sync_state',
         columns: ['key', 'value'],
@@ -483,7 +482,7 @@ class _FreshStartResetScreenState extends State<_FreshStartResetScreen> {
         title: const Text('Local Data အဟောင်းများ ရှင်းလင်းမည်'),
         content: const Text(
           'ဒီစက်ထဲရှိ ဆေးစာရင်း၊ Stock၊ အဝယ်၊ အရောင်း၊ အသုံးစရိတ်၊ '
-          'Supplier၊ Barcode၊ Sync Outbox နှင့် Conflict အဟောင်းများကို အပြီးဖျက်ပါမည်။\\n\\n'
+          'Supplier၊ Barcode၊ Sync Outbox နှင့် Conflict အဟောင်းများကို အပြီးဖျက်ပါမည်။\n\n'
           'Cloud Login၊ Pharmacy ID၊ Device ID နှင့် Local User အကောင့်များကို မဖျက်ပါ။ '
           'ဒီလုပ်ဆောင်ချက်ကို ပြန်ပြင်၍မရပါ။',
         ),
