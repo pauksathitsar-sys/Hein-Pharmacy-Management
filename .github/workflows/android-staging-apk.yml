@@ -148,6 +148,9 @@ jobs:
                   getByName("debug") {
                       signingConfig = signingConfigs.getByName("persistentDebug")
                   }
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("persistentDebug")
+                  }
               }
           '''
           elif groovy_file.exists():
@@ -164,6 +167,9 @@ jobs:
               }
               buildTypes {
                   debug {
+                      signingConfig signingConfigs.persistentDebug
+                  }
+                  release {
                       signingConfig signingConfigs.persistentDebug
                   }
               }
@@ -215,6 +221,36 @@ jobs:
         with:
           name: hein-pharmacy-staging-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 14
+      - name: Build Android release candidate with the existing update-compatible key
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release \
+            --build-number="$((100000 + ${{ github.run_number }}))" \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+      - name: Verify release candidate uses the existing update-compatible signing certificate
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" > release-apk-certificate.txt 2>&1
+          APK_CERT="$(grep -Eio '[0-9a-f]{64}' release-apk-certificate.txt | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          KEY_CERT="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | awk '{print $1}')"
+          echo "Release APK certificate SHA-256: $APK_CERT"
+          echo "Existing key certificate SHA-256: $KEY_CERT"
+          if [ -z "$APK_CERT" ] || [ "$APK_CERT" != "$KEY_CERT" ]; then
+            cat release-apk-certificate.txt
+            echo "::error::Release APK signing certificate does not match the existing update key"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-staging-release-candidate-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14
 
   build-windows:
