@@ -222,6 +222,17 @@ jobs:
           name: hein-pharmacy-staging-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 14
+      - name: Free debug build outputs before release candidate build
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h /
+          # The debug APK has already been uploaded. Remove its large intermediate
+          # build tree so the release/R8 task has enough runner disk space.
+          rm -rf build
+          mkdir -p build
+          echo "Disk usage after cleanup:"
+          df -h /
       - name: Build Android release candidate with the existing update-compatible key
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
