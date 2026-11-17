@@ -6,11 +6,11 @@ import 'package:uuid/uuid.dart';
 
 import '../database/database_helper.dart';
 
-/// Read-only Cloud -> Android catalogue pull.
+/// Conflict-aware Cloud -> local restore service.
 ///
-/// This deliberately pulls only suppliers and products. Stock batches and
-/// transaction ledgers are excluded until their conflict-safe merge rules are
-/// implemented; in particular, this service never overwrites local quantities.
+/// Catalogue, barcode, batch, voucher, expense and stock-ledger pulls are
+/// orchestrated in dependency order by pullAllAvailableData(). Historical
+/// vouchers and ledgers are restored without replaying stock quantity changes.
 class AndroidCloudPullService {
   AndroidCloudPullService._();
   static final instance = AndroidCloudPullService._();
@@ -171,6 +171,117 @@ class AndroidCloudPullService {
   }
 
 
+  /// Pulls manufacturer/internal barcode mappings after products are available.
+  /// Local pending edits are preserved and surfaced as explicit conflicts.
+  Future<Map<String, dynamic>> pullProductBarcodes({int pageSize = 200}) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{
+      for (final row in stateRows)
+        row['key'].toString(): (row['value'] ?? '').toString(),
+    };
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      throw StateError('Pharmacy ID သို့မဟုတ် Device ID မပြည့်စုံပါ');
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
+
+    var received = 0, inserted = 0, updated = 0, conflicts = 0;
+    var offset = 0;
+    while (true) {
+      final List<dynamic> rows = await client.from('product_barcodes')
+          .select('id,product_id,barcode,kind,created_at')
+          .eq('pharmacy_id', pharmacyId).order('created_at').order('id')
+          .range(offset, offset + pageSize - 1);
+      for (final value in rows) {
+        received++;
+        final remote = Map<String, dynamic>.from(value as Map);
+        final cloudId = (remote['id'] ?? '').toString();
+        final productUuid = (remote['product_id'] ?? '').toString();
+        final barcode = (remote['barcode'] ?? '').toString().trim();
+        if (cloudId.isEmpty || productUuid.isEmpty || barcode.isEmpty) {
+          conflicts++;
+          continue;
+        }
+        await db.transaction((txn) async {
+          final productRows = await txn.query('products',
+              columns: ['id'], where: 'cloud_uuid = ?',
+              whereArgs: [productUuid], limit: 1);
+          if (productRows.isEmpty) {
+            await _recordConflict(txn, 'product_barcodes', cloudId,
+                remote, remote, 'Barcode နှင့်ချိတ်ထားသော Product Cloud ID မတွေ့ပါ');
+            conflicts++;
+            return;
+          }
+          final productId = (productRows.first['id'] as num).toInt();
+          final found = await txn.query('product_barcodes',
+              where: 'cloud_uuid = ?', whereArgs: [cloudId], limit: 1);
+          final local = found.isEmpty ? null : found.first;
+          final duplicateRows = await txn.query('product_barcodes',
+              where: 'barcode = ?', whereArgs: [barcode], limit: 1);
+          final duplicate = duplicateRows.isEmpty ? null : duplicateRows.first;
+          if (local != null && (local['sync_status'] ?? 'local') != 'synced') {
+            await _recordConflict(txn, 'product_barcodes', cloudId, local,
+                remote, 'Local Barcode ပြင်ဆင်မှု Sync မပြီးသေးပါ');
+            conflicts++;
+            return;
+          }
+          if (duplicate != null && duplicate['cloud_uuid'] != cloudId) {
+            await _recordConflict(txn, 'product_barcodes', cloudId,
+                duplicate, remote, 'ဒီ Barcode ကို Local မှာ အခြားမှတ်တမ်းနှင့် ချိတ်ထားသည်');
+            conflicts++;
+            return;
+          }
+          final primaryDuplicate = await txn.query('products',
+              columns: ['id'], where: 'barcode = ? AND id <> ?',
+              whereArgs: [barcode, productId], limit: 1);
+          if (primaryDuplicate.isNotEmpty) {
+            await _recordConflict(txn, 'product_barcodes', cloudId,
+                local ?? remote, remote,
+                'ဒီ Barcode ကို အခြားဆေး၏ Main Barcode အဖြစ် အသုံးပြုထားသည်');
+            conflicts++;
+            return;
+          }
+          final values = <String, Object?>{
+            'product_id': productId,
+            'cloud_uuid': cloudId,
+            'barcode': barcode,
+            'kind': remote['kind'] ?? 'manufacturer',
+            'created_at': remote['created_at']?.toString(),
+            'sync_status': 'synced',
+            'sync_updated_at': remote['created_at']?.toString(),
+          };
+          if (local == null) {
+            await txn.insert('product_barcodes', values,
+                conflictAlgorithm: ConflictAlgorithm.abort);
+            inserted++;
+          } else {
+            await txn.update('product_barcodes', values,
+                where: 'id = ?', whereArgs: [local['id']]);
+            updated++;
+          }
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return {
+      'status': 'completed',
+      'received': received,
+      'inserted': inserted,
+      'updated': updated,
+      'conflicts': conflicts,
+    };
+  }
+
   /// Pull all currently supported Cloud -> Local datasets in dependency order.
   /// Catalogue is restored first so batch and ledger foreign keys can resolve.
   /// Each pull remains idempotent and applies its own conflict safeguards.
@@ -189,6 +300,7 @@ class AndroidCloudPullService {
     if (results['catalogue']?['status'] == 'busy') {
       return {'status': 'busy', 'results': results, 'errors': errors};
     }
+    await run('barcodes', () => pullProductBarcodes());
     await run('batches', () => pullStockBatches());
     await run('sales', () => pullSales());
     await run('purchases', () => pullPurchases());
@@ -257,7 +369,7 @@ class AndroidCloudPullService {
           final values = <String, Object?>{
             'cloud_uuid': cloudId, 'category': category, 'amount': amount,
             'description': remote['description'],
-            'created_at': remote['created_at']?.toString(),
+            'created_at': _cloudTimestampToLocalWallTime(remote['created_at']),
             'deleted_at': remote['deleted_at']?.toString(),
             'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
             'sync_status': 'synced',
@@ -364,6 +476,12 @@ class AndroidCloudPullService {
                 (((local['difference'] as num?)?.toDouble() ?? -1) - difference).abs() < 0.000001 &&
                 (local['reason'] ?? '').toString() == reason;
             if (same) {
+              final localCreatedAt = _cloudTimestampToLocalWallTime(local['created_at']);
+              final cloudCreatedAt = _cloudTimestampToLocalWallTime(remote['created_at']);
+              if (localCreatedAt != cloudCreatedAt) {
+                await txn.update('stock_adjustments', {'created_at': cloudCreatedAt},
+                    where: 'id = ?', whereArgs: [local['id']]);
+              }
               unchanged++;
             } else {
               await _recordConflict(txn, 'stock_adjustments', cloudId,
@@ -381,7 +499,7 @@ class AndroidCloudPullService {
             'counted_qty': countedQty,
             'difference': difference,
             'reason': reason,
-            'created_at': remote['created_at'].toString(),
+            'created_at': _cloudTimestampToLocalWallTime(remote['created_at']),
             'sync_status': 'synced',
             'sync_updated_at': remote['created_at'].toString(),
           };
@@ -474,7 +592,7 @@ class AndroidCloudPullService {
           final values = <String, Object?>{
             'cloud_uuid': cloudId, 'product_id': productId, 'batch_id': batchId,
             'kind': kind, 'qty': qty,
-            'created_at': remote['created_at']?.toString(),
+            'created_at': _cloudTimestampToLocalWallTime(remote['created_at']),
             'sync_status': 'synced',
             'sync_updated_at': remote['created_at']?.toString(),
           };
@@ -1131,6 +1249,20 @@ class AndroidCloudPullService {
   }
 
 
+  /// Converts an explicit Cloud instant into this device's local wall-clock
+  /// timestamp. Local SQLite date-range queries use local time strings, so
+  /// storing UTC strings here shifts some sales to the previous calendar day.
+  String _cloudTimestampToLocalWallTime(Object? value) {
+    final raw = (value ?? '').toString().trim();
+    if (raw.isEmpty) return raw;
+    final hasTimezone = RegExp(r'(Z|[+-]\d{2}:\d{2})$', caseSensitive: false)
+        .hasMatch(raw);
+    if (!hasTimezone) return raw;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    return parsed.toLocal().toIso8601String();
+  }
+
   bool _sameTimestamp(Object? local, Object? remote) {
     final left = (local ?? '').toString().trim();
     final right = (remote ?? '').toString().trim();
@@ -1245,7 +1377,8 @@ class AndroidCloudPullService {
         final receipt = (remote['receipt_number'] ?? '').toString().trim();
         final total = (remote['total'] as num?)?.toDouble();
         final profit = (remote['profit'] as num?)?.toDouble();
-        final createdAt = (remote['created_at'] ?? '').toString();
+        final cloudCreatedAt = (remote['created_at'] ?? '').toString();
+        final createdAt = _cloudTimestampToLocalWallTime(cloudCreatedAt);
         if (cloudId.isEmpty || receipt.isEmpty || total == null || total < 0 ||
             profit == null || createdAt.isEmpty ||
             (remote['sync_state'] ?? 'confirmed') != 'confirmed') {
@@ -1304,7 +1437,8 @@ class AndroidCloudPullService {
             inserted++;
           } else {
             saleId=(local['id'] as num).toInt();
-            final same = _sameTimestamp(local['created_at'], createdAt) &&
+            final localCreatedAt = _cloudTimestampToLocalWallTime(local['created_at']);
+            final same = _sameTimestamp(localCreatedAt, createdAt) &&
                 _sameNumber(local['total'], total) &&
                 _sameText(local['receipt_number'], receipt) &&
                 _sameNumber(local['profit'], profit);
@@ -1313,6 +1447,9 @@ class AndroidCloudPullService {
                   'Cloud/Local Sale Header အချက်အလက် မတူညီပါ');
               conflicts++;
               return;
+            }
+            if ((local['created_at'] ?? '').toString() != createdAt) {
+              await txn.update('sales', {'created_at': createdAt, 'sync_updated_at': createdAt}, where: 'id = ?', whereArgs: [saleId]);
             }
             await _resolveMatchingHeaderConflicts(
               txn,
@@ -1411,7 +1548,7 @@ class AndroidCloudPullService {
           ? (remote['supplier_name_snapshot'] ?? '').toString()
           : (supplierNames[supplierId] ?? '');
         final total=(remote['total'] as num?)?.toDouble();
-        final createdAt=(remote['created_at'] ?? '').toString();
+        final createdAt=_cloudTimestampToLocalWallTime(remote['created_at']);
         if(cloudId.isEmpty || total==null || total<0 || createdAt.isEmpty ||
             (supplierId.isNotEmpty && supplierName.isEmpty)) {
           conflicts++; continue;
@@ -1460,14 +1597,19 @@ class AndroidCloudPullService {
             inserted++;
           } else {
             purchaseId=(local['id'] as num).toInt();
+            final localCreatedAt = _cloudTimestampToLocalWallTime(local['created_at']);
             final same = _sameText(local['supplier'], supplierName) &&
-              _sameTimestamp(local['created_at'], createdAt) &&
+              _sameTimestamp(localCreatedAt, createdAt) &&
               _sameNumber(local['total'], total);
             if (!same) {
               await _recordConflict(txn, 'purchase_headers', cloudId, local, remote,
                 'Cloud/Local Purchase Header အချက်အလက် မတူညီပါ');
               conflicts++;
               return;
+            }
+            if ((local['created_at'] ?? '').toString() != createdAt) {
+              await txn.update('purchase_headers', {'created_at': createdAt},
+                  where: 'id = ?', whereArgs: [purchaseId]);
             }
             await _resolveMatchingHeaderConflicts(
               txn,

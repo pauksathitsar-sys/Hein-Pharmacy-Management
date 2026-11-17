@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../database/database_helper.dart';
@@ -25,7 +26,7 @@ class AndroidOutboxSyncService {
     return parsed.toUtc().toIso8601String();
   }
 
-  static const _directTables = <String>{'suppliers', 'products', 'expenses'};
+  static const _directTables = <String>{'suppliers', 'products', 'expenses', 'product_barcodes'};
 
 
   Future<Map<String, dynamic>> _syncSale(
@@ -294,6 +295,25 @@ class AndroidOutboxSyncService {
     });
   }
 
+  Future<void> _recordOutboxConflict(
+    dynamic db,
+    Map<String, Object?> entry,
+    Map<String, dynamic> serverResult,
+  ) async {
+    final operationUuid = (entry['operation_uuid'] ?? '').toString();
+    final entityType = (entry['entity_type'] ?? '').toString();
+    final entityUuid = (entry['entity_uuid'] ?? '').toString();
+    await db.insert('sync_conflicts', {
+      'operation_uuid': operationUuid,
+      'entity_type': entityType,
+      'entity_uuid': entityUuid,
+      'local_payload': entry['payload']?.toString() ?? '{}',
+      'server_payload': jsonEncode(serverResult),
+      'reason': (serverResult['reason'] ?? serverResult['status'] ?? 'Cloud rejected operation').toString(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
   Future<Map<String, dynamic>> syncPending({int limit = 50}) async {
     if (_running) {
       return {'status': 'busy', 'sent': 0, 'failed': 0, 'deferred': 0};
@@ -361,7 +381,81 @@ class AndroidOutboxSyncService {
           final outboxId = (entry['id'] as num).toInt();
           lastOutboxId = outboxId;
           checked++;
-        if ((entry['operation'] ?? 'upsert') != 'upsert') {
+        final operation = (entry['operation'] ?? 'upsert').toString();
+        if (operation == 'delete') {
+          if (!_directTables.contains(table)) {
+            deferred++;
+            continue;
+          }
+          await db.update('sync_outbox', {'status': 'in_progress'},
+              where: 'id = ?', whereArgs: [outboxId]);
+          try {
+            final decoded = jsonDecode(entry['payload'].toString());
+            if (decoded is! Map) {
+              throw const FormatException('Delete outbox payload ပုံစံ မမှန်ပါ');
+            }
+            final row = Map<String, dynamic>.from(decoded);
+            final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
+            if (cloudId.isEmpty) throw StateError('Delete Cloud UUID မရှိပါ');
+
+            if (table == 'product_barcodes') {
+              await client.from('product_barcodes').delete()
+                  .eq('id', cloudId).eq('pharmacy_id', pharmacyId);
+            } else if (table == 'suppliers') {
+              // The deployed suppliers table has no deleted_at column.
+              // Hard-delete only when no Cloud stock/purchase record still
+              // references this supplier; otherwise retain the queue as failed.
+              final supplierName = (row['name'] ?? '').toString().trim();
+              final batchIdRefs = await client.from('batches').select('id')
+                  .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
+              var batchNameReferenced = false;
+              if (supplierName.isNotEmpty) {
+                final refs = await client.from('batches').select('id')
+                    .eq('pharmacy_id', pharmacyId)
+                    .eq('supplier_name_snapshot', supplierName).limit(1);
+                batchNameReferenced = refs.isNotEmpty;
+              }
+              final purchaseIdRefs = await client.from('purchase_headers').select('id')
+                  .eq('pharmacy_id', pharmacyId).eq('supplier_id', cloudId).limit(1);
+              var purchaseNameReferenced = false;
+              if (supplierName.isNotEmpty) {
+                final refs = await client.from('purchase_headers').select('id')
+                    .eq('pharmacy_id', pharmacyId)
+                    .eq('supplier_name_snapshot', supplierName).limit(1);
+                purchaseNameReferenced = refs.isNotEmpty;
+              }
+              if (batchIdRefs.isNotEmpty || batchNameReferenced ||
+                  purchaseIdRefs.isNotEmpty || purchaseNameReferenced) {
+                throw StateError('Cloud မှာ ဒီ Supplier ကို အသုံးပြုထားသော ဝယ်ယူမှု/Stock မှတ်တမ်းရှိနေသေးသည်။');
+              }
+              await client.from('suppliers').delete()
+                  .eq('id', cloudId).eq('pharmacy_id', pharmacyId);
+            } else {
+              final deletedAt = (row['deleted_at'] ?? DateTime.now().toUtc().toIso8601String()).toString();
+              await client.from(table).update({
+                'deleted_at': deletedAt,
+                'updated_at': row['sync_updated_at'] ?? deletedAt,
+              }).eq('id', cloudId).eq('pharmacy_id', pharmacyId);
+            }
+            await db.transaction((txn) async {
+              await txn.update('sync_outbox', {
+                'status': 'synced', 'last_error': null,
+              }, where: 'id = ?', whereArgs: [outboxId]);
+              await txn.update(table, {'sync_status': 'synced'},
+                  where: 'cloud_uuid = ?', whereArgs: [cloudId]);
+            });
+            sent++;
+          } catch (e) {
+            failed++;
+            await db.update('sync_outbox', {
+              'status': 'failed',
+              'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1,
+              'last_error': e.toString(),
+            }, where: 'id = ?', whereArgs: [outboxId]);
+          }
+          continue;
+        }
+        if (operation != 'upsert') {
           deferred++;
           continue;
         }
@@ -381,6 +475,7 @@ class AndroidOutboxSyncService {
               await db.update('sync_outbox', {
                 'status': 'conflict', 'last_error': jsonEncode(result),
               }, where: 'id = ?', whereArgs: [outboxId]);
+              await _recordOutboxConflict(db, Map<String, Object?>.from(entry), result);
             }
           } catch (e) {
             failed++;
@@ -409,6 +504,66 @@ class AndroidOutboxSyncService {
                 'status': 'conflict',
                 'last_error': jsonEncode(result),
               }, where: 'id = ?', whereArgs: [outboxId]);
+              await _recordOutboxConflict(db, Map<String, Object?>.from(entry), result);
+            }
+          } catch (e) {
+            failed++;
+            await db.update('sync_outbox', {
+              'status': 'failed',
+              'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1,
+              'last_error': e.toString(),
+            }, where: 'id = ?', whereArgs: [outboxId]);
+          }
+          continue;
+        }
+        if (table == 'batches') {
+          await db.update('sync_outbox', {'status': 'in_progress'},
+              where: 'id = ?', whereArgs: [outboxId]);
+          try {
+            final decoded = jsonDecode(entry['payload'].toString());
+            if (decoded is! Map) {
+              throw const FormatException('Batch outbox payload ပုံစံ မမှန်ပါ');
+            }
+            final row = Map<String, dynamic>.from(decoded);
+            final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
+            final sellingPrice = (row['selling_price'] as num?)?.toDouble();
+            if (cloudId.isEmpty || sellingPrice == null ||
+                !sellingPrice.isFinite || sellingPrice < 0) {
+              throw StateError('Batch Cloud ID သို့မဟုတ် ရောင်းဈေး မမှန်ပါ');
+            }
+            final response = await client.rpc('update_pharmacy_batch_selling_price', params: {
+              'p_pharmacy_id': pharmacyId,
+              'p_device_id': deviceId,
+              'p_batch_id': cloudId,
+              'p_selling_price': sellingPrice,
+              'p_updated_at': _toUtcIso8601(row['sync_updated_at'] ?? row['created_at']),
+            });
+            final result = Map<String, dynamic>.from(response as Map);
+            if (result['status'] != 'accepted') {
+              failed++;
+              await db.transaction((txn) async {
+                await txn.update('sync_outbox', {
+                  'status': 'conflict', 'last_error': jsonEncode(result),
+                }, where: 'id = ?', whereArgs: [outboxId]);
+                await txn.insert('sync_conflicts', {
+                  'operation_uuid': entry['operation_uuid'],
+                  'entity_type': 'batches',
+                  'entity_uuid': cloudId,
+                  'local_payload': entry['payload'],
+                  'server_payload': jsonEncode(result),
+                  'reason': (result['reason'] ?? 'Batch selling price conflict').toString(),
+                  'created_at': DateTime.now().toUtc().toIso8601String(),
+                }, conflictAlgorithm: ConflictAlgorithm.ignore);
+              });
+            } else {
+              await db.transaction((txn) async {
+                await txn.update('sync_outbox', {
+                  'status': 'synced', 'last_error': null,
+                }, where: 'id = ?', whereArgs: [outboxId]);
+                await txn.update('batches', {'sync_status': 'synced'},
+                    where: 'cloud_uuid = ?', whereArgs: [cloudId]);
+              });
+              sent++;
             }
           } catch (e) {
             failed++;
@@ -451,6 +606,8 @@ class AndroidOutboxSyncService {
               'note': row['note'],
               'created_at': row['created_at'],
               'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              'deleted_at': row['deleted_at'],
+              'version': row['sync_version'] ?? 1,
             });
           } else if (table == 'products') {
             final name = (row['name'] ?? '').toString().trim();
@@ -468,6 +625,56 @@ class AndroidOutboxSyncService {
               'deleted_at': row['deleted_at'],
               'version': row['sync_version'] ?? 1,
             });
+          } else if (table == 'batches') {
+            final productId = (row['product_id'] as num?)?.toInt();
+            if (productId == null) throw StateError('Batch Product ID မရှိပါ');
+            final products = await db.query('products',
+              columns: ['cloud_uuid'], where: 'id=?', whereArgs: [productId], limit: 1);
+            final productUuid = (products.isEmpty ? null : products.first['cloud_uuid'])?.toString() ?? '';
+            if (productUuid.isEmpty) throw StateError('Batch အတွက် Product Cloud ID မရှိပါ');
+            final supplierName = (row['supplier'] ?? '').toString().trim();
+            String? supplierUuid;
+            if (supplierName.isNotEmpty) {
+              final suppliers = await db.query('suppliers',
+                columns: ['cloud_uuid'],
+                where: "LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL",
+                whereArgs: [supplierName], limit: 1);
+              if (suppliers.isNotEmpty) supplierUuid = suppliers.first['cloud_uuid']?.toString();
+            }
+            payload.addAll({
+              'product_id': productUuid,
+              'supplier_id': (supplierUuid == null || supplierUuid.isEmpty) ? null : supplierUuid,
+              'supplier_name_snapshot': supplierName.isEmpty ? null : supplierName,
+              'source_key': row['source_key'],
+              'qty': row['qty'] ?? 0,
+              'buying_cost': row['buying_cost'],
+              'selling_price': row['selling_price'],
+              'expiry_date': row['expiry_date'],
+              'created_at': row['created_at'],
+              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              'deleted_at': row['deleted_at'],
+              'version': row['sync_version'] ?? 1,
+            });
+          } else if (table == 'product_barcodes') {
+            final productId = (row['product_id'] as num?)?.toInt();
+            final barcode = (row['barcode'] ?? '').toString().trim();
+            if (productId == null || barcode.isEmpty) {
+              throw StateError('Product Barcode သို့မဟုတ် Product ID မရှိပါ');
+            }
+            final products = await db.query('products',
+                columns: ['cloud_uuid'], where: 'id = ?',
+                whereArgs: [productId], limit: 1);
+            final productUuid = products.isEmpty
+                ? '' : (products.first['cloud_uuid'] ?? '').toString();
+            if (productUuid.isEmpty) {
+              throw StateError('Barcode အတွက် Product Cloud ID မရှိပါ');
+            }
+            payload.addAll({
+              'product_id': productUuid,
+              'barcode': barcode,
+              'kind': row['kind'] ?? 'manufacturer',
+              'created_at': row['created_at'],
+            });
           } else if (table == 'expenses') {
             final category = (row['category'] ?? '').toString().trim();
             final amount = (row['amount'] as num?)?.toDouble();
@@ -478,8 +685,10 @@ class AndroidOutboxSyncService {
               'category': category,
               'amount': amount,
               'description': row['description'],
-              'created_at': row['created_at'],
-              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              // Expense timestamps are local wall time in SQLite; PostgreSQL
+              // timestamptz must receive an explicit UTC instant.
+              'created_at': _toUtcIso8601(row['created_at']),
+              'updated_at': _toUtcIso8601(row['sync_updated_at'] ?? row['created_at']),
               'deleted_at': row['deleted_at'],
               'version': row['sync_version'] ?? 1,
             });

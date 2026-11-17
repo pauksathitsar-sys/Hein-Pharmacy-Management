@@ -10,6 +10,8 @@ import 'screens/backup_screen.dart';
 import 'screens/stock_adjustment_screen.dart';
 import 'screens/cloud_setup_screen.dart';
 import 'screens/cloud_sync_status_screen.dart';
+import 'screens/cloud_mismatch_repair_screen.dart';
+import 'screens/about_screen.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabasePublishableKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -36,7 +38,81 @@ class HeinPharmacyApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Hein ဆေးဆိုင်',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: const Color(0xFFF8FAF9), colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF103F36))),
+    theme: ThemeData(
+      useMaterial3: true,
+      scaffoldBackgroundColor: const Color(0xFFF5FFFC),
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF16A6A6),
+        brightness: Brightness.light,
+      ).copyWith(
+        primary: const Color(0xFF087F83),
+        secondary: const Color(0xFF8DE6A5),
+        tertiary: const Color(0xFF31BCE4),
+        surface: const Color(0xFFF5FFFC),
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: Color(0xFFE5FFF3),
+        foregroundColor: Color(0xFF075B68),
+        surfaceTintColor: Colors.transparent,
+      ),
+      navigationBarTheme: const NavigationBarThemeData(
+        backgroundColor: Color(0xFFE8FFF7),
+        indicatorColor: Color(0xFFC8F5E5),
+      ),
+      cardTheme: CardThemeData(
+        color: const Color(0xFFFFFFFF),
+        surfaceTintColor: Colors.transparent,
+        elevation: 1,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        margin: const EdgeInsets.symmetric(vertical: 6),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: const Color(0xFFF5FFFC),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      ),
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: Color(0xFF075B68),
+        contentTextStyle: TextStyle(color: Colors.white),
+        behavior: SnackBarBehavior.floating,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF087F83),
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: const Color(0xFF087F83),
+          side: const BorderSide(color: Color(0xFF4DD6C7)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      ),
+      listTileTheme: const ListTileThemeData(
+        iconColor: Color(0xFF087F83),
+        textColor: Color(0xFF164C50),
+      ),
+      dividerTheme: const DividerThemeData(color: Color(0xFFD8F2EA)),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xFFF0FFFA),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFFD2EEE6)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFFD2EEE6)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFF16A6A6), width: 1.6),
+        ),
+      ),
+    ),
     home: isSupabaseConfigured ? const CloudSetupGate() : const PharmacyHome(),
   );
 }
@@ -72,7 +148,24 @@ class _PharmacyHomeState extends State<PharmacyHome> {
       setState(() => tab = 2);
       return;
     }
-    final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => route == 'Suppliers' ? const SuppliersScreen() : route == 'Backup' ? const BackupScreen() : route == 'Stock Adjustment' ? const StockAdjustmentScreen() : route == 'Cloud Sync' ? const CloudSyncStatusScreen() : OperationsScreen(mode: route)));
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => route == 'About'
+            ? const AboutScreen()
+            : route == 'Suppliers'
+                ? const SuppliersScreen()
+                : route == 'Backup'
+                    ? const BackupScreen()
+                    : route == 'Stock Adjustment'
+                        ? const StockAdjustmentScreen()
+                        : route == 'Data Mismatch Repair'
+                            ? const CloudMismatchRepairScreen()
+                            : route == 'Cloud Sync'
+                                ? const CloudSyncStatusScreen()
+                                : OperationsScreen(mode: route),
+      ),
+    );
     if (mounted && changed == true) setState(() {});
   }
 
@@ -82,8 +175,8 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     return Scaffold(
       body: SafeArea(child: pages[tab]),
       bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFFEAF1EF),
-        indicatorColor: const Color(0xFFCBE9E3),
+        backgroundColor: const Color(0xFFE8FFF7),
+        indicatorColor: const Color(0xFFC8F5E5),
         selectedIndex: tab,
         onDestinationSelected: (v) => setState(() { tab = v; if (v == 2) alertFilter = null; }),
         destinations: [
@@ -105,7 +198,14 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.fromLTRB(22, 22, 22, 24),
-            decoration: const BoxDecoration(color: Color(0xFF103F36), borderRadius: BorderRadius.vertical(bottom: Radius.circular(28))),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF9AF0A5), Color(0xFF4DD6C7), Color(0xFF32B9E8)],
+              ),
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -117,7 +217,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   ),
                 ]),
                 const SizedBox(height: 8),
-                Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFFD0E3DE), fontSize: 16)),
+                Text(t('ဆေးဆိုင် စီမံခန့်ခွဲမှုစနစ်', 'Pharmacy Management System'), style: const TextStyle(color: Color(0xFF075B68), fontSize: 16)),
                 const SizedBox(height: 12),
                 Text('${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 22),
@@ -151,8 +251,10 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('အသုံးစရိတ်', 'Expenses'), Icons.account_balance_wallet_outlined, 'Expenses'),
                   _menuTile(t('ကုန်ပေးသွင်းသူ', 'Suppliers'), Icons.local_shipping_outlined, 'Suppliers'),
                   _menuTile(t('Stock ချိန်ညှိရန်', 'Stock Adjustment'), Icons.tune, 'Stock Adjustment'),
+                  _menuTile(t('Data မကိုက်ညီမှု ပြင်ရန်', 'Repair Data Mismatch'), Icons.rule_folder_outlined, 'Data Mismatch Repair'),
                   _menuTile(t('Backup / Restore', 'Backup / Restore'), Icons.backup_outlined, 'Backup'),
                   _menuTile(t('Cloud Sync', 'Cloud Sync'), Icons.cloud_sync_outlined, 'Cloud Sync'),
+                  _menuTile(t('အကြောင်း', 'About'), Icons.info_outline_rounded, 'About'),
                 ],
               ),
               const SizedBox(height: 12),
@@ -165,7 +267,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   Widget _statCard(String label, String value, IconData icon, VoidCallback onTap) => Material(
-    color: const Color(0xFF28594F),
+    color: const Color(0xFFBDF5E8),
     borderRadius: BorderRadius.circular(22),
     child: InkWell(
       onTap: onTap,
@@ -178,15 +280,15 @@ class _PharmacyHomeState extends State<PharmacyHome> {
           children: [
             Row(children: [
               Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFFD7E9E4), fontSize: 13, height: 1.2))),
+                style: const TextStyle(color: Color(0xFF075B68), fontSize: 13, height: 1.2))),
               const SizedBox(width: 6),
-              Icon(icon, color: const Color(0xFFD7E9E4), size: 23),
+              Icon(icon, color: const Color(0xFF087F83), size: 23),
             ]),
             FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Text(value, maxLines: 1, style: const TextStyle(
-                color: Colors.white, fontSize: 27, fontWeight: FontWeight.bold)),
+                color: const Color(0xFF075B68), fontSize: 27, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
@@ -195,13 +297,13 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   );
 
   Widget _menuTile(String label, IconData icon, String route) => Material(
-    color: const Color(0xFFF0F2F1), borderRadius: BorderRadius.circular(20),
+    color: const Color(0xFFE2FBF3), borderRadius: BorderRadius.circular(20),
     child: InkWell(
       borderRadius: BorderRadius.circular(20), onTap: () => openMenu(route),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 9),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 29, color: Colors.black87),
+          Icon(icon, size: 29, color: const Color(0xFF087F83)),
           const SizedBox(height: 7),
           Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
         ]),
@@ -281,6 +383,49 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     }
   }
 
+  Future<void> _editSellingPrice(Map<String, Object?> product) async {
+    final id = (product['id'] as num).toInt();
+    final current = (product['price'] as num?)?.toDouble() ?? 0;
+    final rawValue = await showDialog<String>(
+      context: context,
+      builder: (_) => _SellingPriceDialog(
+        productName: '${product['name']}',
+        currentPrice: current,
+      ),
+    );
+    if (rawValue == null || !mounted) return;
+
+    var raw = rawValue.trim().replaceAll(',', '').replaceAll(' ', '');
+    const burmeseDigits = '၀၁၂၃၄၅၆၇၈၉';
+    for (var i = 0; i < burmeseDigits.length; i++) {
+      raw = raw.replaceAll(burmeseDigits[i], '$i');
+    }
+    final newPrice = double.tryParse(raw);
+    if (newPrice == null || newPrice < 0 || !newPrice.isFinite) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ရောင်းဈေးကို မှန်ကန်စွာ ဖြည့်ပါ')),
+      );
+      return;
+    }
+    try {
+      final changed = await DatabaseHelper.instance.updateProductSellingPrice(
+        productId: id,
+        sellingPrice: newPrice,
+      );
+      if (!mounted) return;
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('ရောင်းဈေး ပြင်ပြီးပါပြီ။ Batch $changed ခုကို Update လုပ်ပြီး Cloud Sync အတွက် စာရင်းသွင်းထားသည်။')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ရောင်းဈေး ပြင်မရပါ: $e')),
+        );
+      }
+    }
+  }
+
   Widget _medicines() => Column(children: [
     Padding(padding: const EdgeInsets.all(12), child: TextField(
       onChanged: (v) => setState(() => search = v),
@@ -293,7 +438,17 @@ class _PharmacyHomeState extends State<PharmacyHome> {
         if (s.data!.isEmpty) return Center(child: Text(t('ဆေးစာရင်း မထည့်ရသေးပါ', 'No medicines imported yet')));
         return ListView.builder(itemCount: s.data!.length, itemBuilder: (context, i) {
           final p = s.data![i];
-          return ListTile(leading: const Icon(Icons.medication), title: Text('${p['name']}'), trailing: Text('${p['qty']}'));
+          final price = (p['price'] as num?)?.toDouble() ?? 0;
+          return ListTile(
+            leading: const Icon(Icons.medication),
+            title: Text('${p['name']}'),
+            subtitle: Text('ရောင်းဈေး: ${price.toStringAsFixed(price % 1 == 0 ? 0 : 2)} MMK  |  လက်ကျန်: ${p['qty']}'),
+            trailing: IconButton(
+              tooltip: 'ရောင်းဈေး ပြင်ရန်',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () => _editSellingPrice(p),
+            ),
+          );
         });
       },
     )),
@@ -348,5 +503,82 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               ),
       );
     },
+  );
+}
+
+/// Owns the text controller for the entire lifetime of the dialog widget.
+/// This prevents disposing a controller while the dialog route is animating out.
+class _SellingPriceDialog extends StatefulWidget {
+  const _SellingPriceDialog({
+    required this.productName,
+    required this.currentPrice,
+  });
+
+  final String productName;
+  final double currentPrice;
+
+  @override
+  State<_SellingPriceDialog> createState() => _SellingPriceDialogState();
+}
+
+class _SellingPriceDialogState extends State<_SellingPriceDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    final price = widget.currentPrice;
+    _controller = TextEditingController(
+      text: price.toStringAsFixed(price % 1 == 0 ? 0 : 2),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _close(bool save) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(save ? _controller.text : null);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('ရောင်းဈေး ပြင်ရန်'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(widget.productName),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _controller,
+          autofocus: false,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: 'ရောင်းဈေးအသစ် (MMK)',
+            suffixText: 'MMK',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'ဒီဆေး၏ လက်ရှိ Stock Batch အားလုံးအတွက် ရောင်းဈေးအသစ် သတ်မှတ်မည်။ ယခင်အရောင်းမှတ်တမ်းများ မပြောင်းပါ။',
+          style: TextStyle(fontSize: 12, color: Colors.black54),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => _close(false),
+        child: const Text('မလုပ်တော့ပါ'),
+      ),
+      FilledButton(
+        onPressed: () => _close(true),
+        child: const Text('ဈေးနှုန်းသိမ်းမည်'),
+      ),
+    ],
   );
 }

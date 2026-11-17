@@ -45,6 +45,64 @@ jobs:
           printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: flutter create --platforms=android --project-name hein_pharmacy_management --org com.example .
+      - name: Install Pillow for launcher PNG generation
+        run: python3 -m pip install --user Pillow
+      - name: Generate approved Hein pharmacy launcher icons (Android adaptive + legacy)
+        run: |
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+          from PIL import Image
+          
+          encoded = Path("assets/branding/hein_pharmacy_icon.jpg.b64").read_text().strip()
+          source_path = Path("/tmp/hein_pharmacy_icon.jpg")
+          source_path.write_bytes(base64.b64decode(encoded))
+          source = Image.open(source_path).convert("RGBA")
+          
+          # Android adaptive icons are clipped to a safe zone. Keep the artwork
+          # at 68% of the canvas so it no longer appears zoomed/cropped.
+          def padded_icon(size, scale=0.68):
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              artwork = source.copy()
+              artwork.thumbnail((int(size * scale), int(size * scale)), Image.Resampling.LANCZOS)
+              canvas.alpha_composite(artwork, ((size - artwork.width) // 2, (size - artwork.height) // 2))
+              return canvas
+          
+          res = Path("android/app/src/main/res")
+          sizes = {"mdpi":48, "hdpi":72, "xhdpi":96, "xxhdpi":144, "xxxhdpi":192}
+          for density, size in sizes.items():
+              folder = res / f"mipmap-{density}"
+              folder.mkdir(parents=True, exist_ok=True)
+              icon = padded_icon(size)
+              icon.save(folder / "ic_launcher.png", optimize=True)
+              icon.save(folder / "ic_launcher_round.png", optimize=True)
+          
+          (res / "drawable-nodpi").mkdir(parents=True, exist_ok=True)
+          padded_icon(432).save(res / "drawable-nodpi/hein_launcher_foreground.png", optimize=True)
+          (res / "values").mkdir(parents=True, exist_ok=True)
+          (res / "values/hein_launcher_colors.xml").write_text("""<resources>
+              <color name="hein_launcher_background">#45D9B4</color>
+          </resources>""")
+          (res / "mipmap-anydpi-v26").mkdir(parents=True, exist_ok=True)
+          adaptive = """<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/hein_launcher_background" />
+              <foreground android:drawable="@drawable/hein_launcher_foreground" />
+          </adaptive-icon>"""
+          (res / "mipmap-anydpi-v26/ic_launcher.xml").write_text(adaptive)
+          (res / "mipmap-anydpi-v26/ic_launcher_round.xml").write_text(adaptive)
+          
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          import re
+          text = manifest.read_text()
+          text = re.sub(r'android:label="[^"]+"', 'android:label="ဟိန်းဆေးဆိုင်"', text, count=1)
+          text = re.sub(r'android:icon="[^"]+"', 'android:icon="@mipmap/ic_launcher"', text, count=1)
+          if 'android:roundIcon=' in text:
+              text = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@mipmap/ic_launcher_round"', text, count=1)
+          else:
+              text = text.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"', 1)
+          manifest.write_text(text)
+          print("Installed the approved Hein pharmacy artwork for legacy and adaptive Android icons.")
+          PY
       - name: Set Android compile SDK 36
         run: |
           set -euo pipefail
@@ -90,6 +148,9 @@ jobs:
                   getByName("debug") {
                       signingConfig = signingConfigs.getByName("persistentDebug")
                   }
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("persistentDebug")
+                  }
               }
           '''
           elif groovy_file.exists():
@@ -108,6 +169,9 @@ jobs:
                   debug {
                       signingConfig signingConfigs.persistentDebug
                   }
+                  release {
+                      signingConfig signingConfigs.persistentDebug
+                  }
               }
           """
           else:
@@ -118,6 +182,31 @@ jobs:
                   raise SystemExit("Could not find android block in Gradle file")
               text = text.replace("android {", "android {\n" + block, 1)
               path.write_text(text)
+
+          # Re-open android{} at EOF so this release signing assignment wins
+          # over any release buildType declared later by Flutter templates.
+          text = path.read_text()
+          if path.suffix == ".kts":
+              text += """
+          android {
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("persistentDebug")
+                  }
+              }
+          }
+          """
+          else:
+              text += """
+          android {
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.persistentDebug
+                  }
+              }
+          }
+          """
+          path.write_text(text)
           print(f"Configured persistent debug signing in {path}")
           PY
       - run: flutter pub get
@@ -157,4 +246,167 @@ jobs:
         with:
           name: hein-pharmacy-staging-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 14
+      - name: Free debug build outputs before release candidate build
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h /
+          # The debug APK has already been uploaded. Remove its large intermediate
+          # build tree so the release/R8 task has enough runner disk space.
+          rm -rf build
+          mkdir -p build
+          echo "Disk usage after cleanup:"
+          df -h /
+      - name: Build Android release candidate with the existing update-compatible key
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release \
+            --build-number="$((100000 + ${{ github.run_number }}))" \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+      - name: Verify release candidate uses the existing update-compatible signing certificate
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" > release-apk-certificate.txt 2>&1
+          APK_CERT="$(grep -Eio '[0-9a-f]{64}' release-apk-certificate.txt | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          KEY_CERT="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | awk '{print $1}')"
+          echo "Release APK certificate SHA-256: $APK_CERT"
+          echo "Existing key certificate SHA-256: $KEY_CERT"
+          if [ -z "$APK_CERT" ] || [ "$APK_CERT" != "$KEY_CERT" ]; then
+            cat release-apk-certificate.txt
+            echo "::error::Release APK signing certificate does not match the existing update key"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-staging-release-candidate-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+
+  build-windows:
+    name: Build Hein Pharmacy for Windows laptop
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Windows desktop runner
+        run: flutter create --platforms=windows --project-name hein_pharmacy_management --org com.example .
+      - name: Generate approved Hein pharmacy Windows app icon
+        run: |
+          python -m pip install Pillow
+          python - <<'PY'
+          import base64
+          from pathlib import Path
+          from PIL import Image
+          
+          encoded = Path("assets/branding/hein_pharmacy_icon.jpg.b64").read_text().strip()
+          import io
+          source = Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGBA")
+          Path("windows/runner/resources").mkdir(parents=True, exist_ok=True)
+          source.save("windows/runner/resources/app_icon.ico", format="ICO",
+                      sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          print("Installed the same approved Hein pharmacy artwork for Windows.")
+          PY
+        shell: bash
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Remove Flutter-generated sample test for legacy Material app
+        run: if (Test-Path test/widget_test.dart) { Remove-Item test/widget_test.dart -Force }
+        shell: pwsh
+      - name: Analyze Windows target
+        run: flutter analyze --no-fatal-infos
+      - name: Build Windows release
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SUPABASE_URL) -or [string]::IsNullOrWhiteSpace($env:SUPABASE_ANON_KEY)) {
+            throw "Staging Supabase secrets are required."
+          }
+          flutter build windows --release --dart-define=SUPABASE_URL="$env:SUPABASE_URL" --dart-define=SUPABASE_ANON_KEY="$env:SUPABASE_ANON_KEY"
+      - name: Bundle Microsoft Visual C++ runtime for clean Windows PCs
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\\Microsoft Visual Studio\\Installer\\vswhere.exe"
+          if (-not (Test-Path $vswhere)) {
+            throw "Visual Studio locator not found; cannot bundle the required C++ runtime."
+          }
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          if (-not $vs) { throw "Visual Studio installation was not found." }
+          $redistRoot = Join-Path $vs "VC\\Redist\\MSVC"
+          $crt = Get-ChildItem $redistRoot -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName "x64\\Microsoft.VC143.CRT" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $crt) { throw "Microsoft Visual C++ x64 runtime files were not found." }
+          $release = "build\\windows\\x64\\runner\\Release"
+          Copy-Item (Join-Path $crt "*.dll") $release -Force
+          Write-Host "Bundled Visual C++ runtime DLLs from $crt"
+      - name: Package Windows application and create installer with shortcuts
+        shell: pwsh
+        run: |
+          @"
+          Hein Pharmacy Windows
+          Install using HeinPharmacySetup.exe. The installer creates Desktop and Start Menu shortcuts.
+          "@ | Set-Content build/windows/README.txt
+          choco install innosetup --no-progress -y
+          @"
+          [Setup]
+          AppId={{D7A3C0B1-75D1-4B5B-AE10-1E1F2A3B4C5D}
+          AppName=ဟိန်းဆေးဆိုင်
+          AppVersion=1.0.0
+          AppPublisher=Hein Pharmacy
+          DefaultDirName={autopf}\Hein Pharmacy
+          DefaultGroupName=ဟိန်းဆေးဆိုင်
+          OutputDir=.
+          OutputBaseFilename=HeinPharmacySetup
+          ArchitecturesInstallIn64BitMode=x64
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          UninstallDisplayIcon={app}\hein_pharmacy_management.exe
+
+          [Files]
+          Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\ဟိန်းဆေးဆိုင်"; Filename: "{app}\hein_pharmacy_management.exe"; WorkingDir: "{app}"
+          Name: "{autodesktop}\ဟိန်းဆေးဆိုင်"; Filename: "{app}\hein_pharmacy_management.exe"; WorkingDir: "{app}"
+
+          [Run]
+          Filename: "{app}\hein_pharmacy_management.exe"; Description: "ဟိန်းဆေးဆိုင် ဖွင့်ရန်"; Flags: postinstall nowait skipifsilent
+          "@ | Set-Content hein-pharmacy.iss -Encoding UTF8
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:ChocolateyInstall\lib\innosetup\tools\InnoSetup\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            $iscc = Get-ChildItem -Path "${env:ProgramFiles(x86)}","$env:ProgramFiles" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $iscc) { throw "Inno Setup compiler ISCC.exe was not found after installation." }
+          & $iscc hein-pharmacy.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
+          Compress-Archive -Path build/windows/x64/runner/Release/*,build/windows/README.txt -DestinationPath hein-pharmacy-windows.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-windows-installer
+          path: HeinPharmacySetup.exe
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-windows-release
+          path: hein-pharmacy-windows.zip
           retention-days: 14

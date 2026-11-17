@@ -4,9 +4,11 @@ import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database_helper.dart';
-import '../services/android_outbox_sync_service.dart';
+import '../services/cloud_sync_coordinator.dart';
 import '../services/android_cloud_pull_service.dart';
 import '../services/android_catalogue_seed_service.dart';
+import '../services/cloud_data_compatibility_service.dart';
+import 'cloud_mismatch_repair_screen.dart';
 
 class CloudSyncStatusScreen extends StatefulWidget {
   const CloudSyncStatusScreen({super.key});
@@ -22,6 +24,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   bool catalogueUploading = false;
+  bool compatibilityLoading = false;
+  Map<String, dynamic> compatibilityReport = {};
+  String? compatibilityError;
   Map<String, dynamic> batchPreview = {};
   Map<String, dynamic> identityPreview = {};
   String? error;
@@ -202,17 +207,18 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               .select('id').eq('id', state['pharmacy_id']!).single();
           reachable = true;
           if (deviceId.isEmpty) {
-            final devices = await client.from('devices').select('id')
-                .eq('pharmacy_id', state['pharmacy_id']!)
-                .eq('user_id', user.id).limit(1);
-            if (devices.isNotEmpty) {
-              deviceId = devices.first['id'].toString();
-              await db.insert('sync_state', {
-                'key': 'device_uuid', 'value': deviceId,
-                'updated_at': DateTime.now().toUtc().toIso8601String(),
-              }, conflictAlgorithm: ConflictAlgorithm.replace);
-            }
+            deviceId = const Uuid().v4();
+            await db.insert('sync_state', {
+              'key': 'device_uuid', 'value': deviceId,
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
           }
+          await client.rpc('register_pharmacy_device', params: {
+            'p_pharmacy_id': state['pharmacy_id']!,
+            'p_device_id': deviceId,
+            'p_device_label': 'Hein Pharmacy Android',
+            'p_platform': 'android',
+          });
         } catch (e) { remoteError = e.toString(); }
       }
       final pending = Sqflite.firstIntValue(await db.rawQuery(
@@ -251,24 +257,48 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         status.addAll(preflight);
         conflictRows = conflicts;
       });
+      await _checkCompatibility(silent: true);
     } catch (e) {
       if (mounted) setState(() { error = e.toString(); loading = false; });
     }
   }
 
 
+  Future<void> _checkCompatibility({bool silent = false}) async {
+    if (compatibilityLoading) return;
+    if (mounted) setState(() { compatibilityLoading = true; compatibilityError = null; });
+    try {
+      final report = await CloudDataCompatibilityService.instance.check();
+      if (!mounted) return;
+      setState(() { compatibilityReport = report; compatibilityLoading = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        compatibilityError = e.toString();
+        compatibilityLoading = false;
+        compatibilityReport = {};
+      });
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Data ကိုက်ညီမှု စစ်ဆေးမရပါ: $e')),
+        );
+      }
+    }
+  }
+
   Future<void> _pullNow() async {
     if (pulling) return;
     setState(() => pulling = true);
     try {
-      final result = await AndroidCloudPullService.instance.pullAllAvailableData();
+      final coordinated = await CloudSyncCoordinator.instance.pullOnly();
       if (!mounted) return;
-      if (result['status'] == 'busy') {
+      if (coordinated['status'] == 'busy') {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Cloud Data ပြန်ယူခြင်း လုပ်ဆောင်နေပြီးဖြစ်သည်')),
         );
         return;
       }
+      final result = Map<String, dynamic>.from(coordinated['pull'] as Map);
       final results = Map<String, dynamic>.from(result['results'] as Map? ?? {});
       final errors = Map<String, dynamic>.from(result['errors'] as Map? ?? {});
       String countFor(String key, String field) =>
@@ -303,26 +333,25 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   /// Unsupported outbox entities remain queued; this is not a destructive reset.
   Future<void> _fullSyncNow() async {
     if (fullSyncing || syncing || pulling) return;
+    if (compatibilityReport['ready'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Full Sync မလုပ်မီ Data ကိုက်ညီမှုစစ်ဆေးပြီး ပြဿနာများကို အရင်ဖြေရှင်းပါ။')),
+      );
+      await _checkCompatibility();
+      return;
+    }
     setState(() => fullSyncing = true);
     try {
-      final push = await AndroidOutboxSyncService.instance.syncPending(limit: 100);
+      final coordinated = await CloudSyncCoordinator.instance.fullSync(limit: 100);
       if (!mounted) return;
-      if (push['status'] == 'busy') {
+      if (coordinated['status'] == 'busy') {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Push Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
+          const SnackBar(content: Text('အခြား Sync လုပ်ငန်းတစ်ခု လုပ်ဆောင်နေပြီးဖြစ်သည်။ ပြီးဆုံးမှ ထပ်ကြိုးစားပါ။')),
         );
         return;
       }
-
-      final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
-      if (!mounted) return;
-      if (pull['status'] == 'busy') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Pull Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်')),
-        );
-        return;
-      }
-
+      final push = Map<String, dynamic>.from(coordinated['push'] as Map? ?? {});
+      final pull = Map<String, dynamic>.from(coordinated['pull'] as Map? ?? {});
       final results = Map<String, dynamic>.from(pull['results'] as Map? ?? {});
       final errors = Map<String, dynamic>.from(pull['errors'] as Map? ?? {});
       int sumField(String field) => results.values.fold<int>(0, (sum, value) {
@@ -588,10 +617,11 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     if (syncing) return;
     setState(() => syncing = true);
     try {
-      final result = await AndroidOutboxSyncService.instance.syncPending();
+      final coordinated = await CloudSyncCoordinator.instance.pushOnly();
       if (!mounted) return;
-      final message = result['status'] == 'busy'
-          ? 'Sync လုပ်ငန်းစဉ် လုပ်ဆောင်နေပြီးဖြစ်သည်'
+      final result = Map<String, dynamic>.from(coordinated['push'] as Map? ?? {});
+      final message = coordinated['status'] == 'busy'
+          ? 'အခြား Sync လုပ်ငန်းတစ်ခု လုပ်ဆောင်နေပြီးဖြစ်သည်'
           : 'ပို့ပြီး: ${result['sent']} ခု၊ မအောင်မြင်: ${result['failed']} ခု၊ '
             'ယာယီစောင့်ဆိုင်း: ${result['deferred']} ခု';
       ScaffoldMessenger.of(context).showSnackBar(
@@ -746,6 +776,53 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const Text('Full Sync မတိုင်မီ Data ကိုက်ညီမှု စစ်ဆေးခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            const Text('Local နှင့် Cloud ရှိ မှတ်တမ်းများကို အရေအတွက်တင်မက UUID အလိုက် တိုက်စစ်ပါမည်။ မည်သည့်ဘက်တွင်သာရှိနေသည့် Data၊ UUID မရှိသည့် Data နှင့် Sync Queue ပြဿနာများကို Full Sync မလုပ်မီ ပြသပေးပါမည်။ ဤစစ်ဆေးမှုသည် Data ကို မပြင်/မဖျက်ပါ။'),
+            const SizedBox(height: 10),
+            if (compatibilityLoading)
+              const ListTile(leading: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('Local / Cloud Data ကို တိုက်စစ်နေသည်...'))
+            else if (compatibilityError != null)
+              ListTile(leading: const Icon(Icons.error_outline, color: Colors.red), title: const Text('စစ်ဆေးမှု မအောင်မြင်ပါ'), subtitle: Text(compatibilityError!))
+            else if (compatibilityReport.isNotEmpty) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(compatibilityReport['ready'] == true ? Icons.verified : Icons.warning_amber_rounded,
+                  color: compatibilityReport['ready'] == true ? Colors.green : Colors.deepOrange),
+                title: Text(compatibilityReport['ready'] == true ? 'Data ကိုက်ညီပြီး Full Sync လုပ်နိုင်ပါသည်' : 'Data မကိုက်ညီသေးပါ — ပြင်ဆင်ရန်လိုသည်',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text('Pending: ${compatibilityReport['pending'] ?? 0} • Conflict: ${compatibilityReport['conflicts'] ?? 0} • Integrity ပြဿနာ: ${compatibilityReport['integrity_problems'] ?? 0}'),
+              ),
+              ...((compatibilityReport['tables'] as Map<String, dynamic>? ?? {}).entries.map((entry) {
+                final row = Map<String, dynamic>.from(entry.value as Map);
+                final ok = row['matched'] == true;
+                return ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 8),
+                  leading: Icon(ok ? Icons.check_circle_outline : Icons.report_problem_outlined,
+                    color: ok ? Colors.green : Colors.deepOrange, size: 20),
+                  title: Text(entry.key),
+                  subtitle: Text('Local ${row['local_count']} • Cloud ${row['cloud_count']} • တူညီ ${row['matched_count']} • Local သာ ${row['local_only']} • Cloud သာ ${row['cloud_only']} • UUID မရှိ ${row['missing_uuid']}'),
+                  trailing: (row['matched'] == true) ? null : const Icon(Icons.chevron_right),
+                  onTap: row['matched'] == true ? null : () {
+                    Navigator.push(context, MaterialPageRoute(
+                      builder: (_) => CloudMismatchRepairScreen(initialTable: entry.key),
+                    )).then((_) => _checkCompatibility(silent: true));
+                  },
+                );
+              })),
+            ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: compatibilityLoading || fullSyncing || syncing || pulling ? null : () => _checkCompatibility(),
+              icon: const Icon(Icons.fact_check_outlined),
+              label: const Text('Data ကိုက်ညီမှု ပြန်စစ်ရန်'),
+            ),
+          ],
+        ))),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             const Text('နှစ်ဘက် Sync စမ်းသပ်ရန် (Push → Pull)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
@@ -754,11 +831,11 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: fullSyncing || syncing || pulling || loading ? null : _fullSyncNow,
+              onPressed: fullSyncing || syncing || pulling || loading || compatibilityReport['ready'] != true ? null : _fullSyncNow,
               icon: fullSyncing
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.sync_alt),
-              label: Text(fullSyncing ? 'နှစ်ဘက် Sync လုပ်နေသည်...' : 'နှစ်ဘက် Sync စမ်းသပ်ရန်'),
+              label: Text(fullSyncing ? 'နှစ်ဘက် Sync လုပ်နေသည်...' : compatibilityReport['ready'] == true ? 'နှစ်ဘက် Full Sync လုပ်ရန်' : 'ကိုက်ညီမှုအောင်မြင်မှ Full Sync လုပ်နိုင်မည်'),
             ),
           ],
         ))),
@@ -768,9 +845,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             const Text('Cloud မှ Data ပြန်ယူခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
-              'Cloud မှ ပြန်ယူနိုင်သော ဆေးစာရင်း၊ Supplier၊ Stock Batch၊ အသုံးစရိတ်၊ Stock Movement နှင့် Stock Adjustment မှတ်တမ်းများကို အစဉ်လိုက် တစ်ကြိမ်တည်း ပြန်ယူပါမည်။ '
+              'Cloud မှ ဆေးစာရင်း၊ Supplier၊ Barcode၊ Stock Batch၊ အရောင်း/အဝယ်ဘောင်ချာ၊ အသုံးစရိတ်၊ Stock Movement နှင့် Stock Adjustment မှတ်တမ်းများကို အစဉ်လိုက် ပြန်ယူပါမည်။ '
               'မပြီးသေးသော Local ပြင်ဆင်ချက်များကို အစားမထိုးဘဲ Conflict အဖြစ် ထိန်းသိမ်းပြီး ထပ်မံနှိပ်လည်း UUID ဖြင့် ထပ်မပွားစေပါ။ '
-              'လက်ရှိ Cloud Pull မချိတ်ဆက်ရသေးသော အရောင်း/အဝယ်ဘောင်ချာများကို ဤလုပ်ဆောင်ချက်က မယူသေးပါ။',
+              'အရောင်း/အဝယ်ဘောင်ချာများကို မှတ်တမ်းအဖြစ်သာ ပြန်ယူပြီး လက်ကျန် Qty ကို ထပ်မံပြောင်းလဲခြင်း မလုပ်ပါ။',
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -783,7 +860,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           ],
         ))),
         const SizedBox(height: 12),
-        const SizedBox(height: 12),
 
         const Text('Sync Queue', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         Card(child: Column(children: [
@@ -791,7 +867,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           _line('ပို့ရန်ကျန်', '${status['pending'] ?? 0}'),
           _line('Conflict', '${status['conflicts'] ?? 0}'),
         ])),
-        const SizedBox(height: 12),
         const SizedBox(height: 12),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

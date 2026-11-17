@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import 'package:uuid/uuid.dart';
 
 class DatabaseHelper {
@@ -13,6 +14,12 @@ class DatabaseHelper {
 
   Future<Database> get database async {
     if (_db != null) return _db!;
+    if (Platform.isWindows) {
+      // Windows desktop has no native sqflite plugin; use the bundled SQLite
+      // FFI implementation while Android continues using its native driver.
+      ffi.sqfliteFfiInit();
+      databaseFactory = ffi.databaseFactoryFfi;
+    }
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
     _db = await openDatabase(path, version: 10,
@@ -256,7 +263,7 @@ class DatabaseHelper {
     final snapshot = <String, Object?>{
       'format': 'hein-pharmacy-backup',
       'format_version': 1,
-      'database_version': 9,
+      'database_version': 10,
       'created_at': DateTime.now().toUtc().toIso8601String(),
       'tables': <String, Object?>{},
     };
@@ -288,7 +295,7 @@ class DatabaseHelper {
     if (decoded is! Map<String, dynamic> ||
         decoded['format'] != 'hein-pharmacy-backup' ||
         decoded['format_version'] != 1 ||
-        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8 || decoded['database_version'] == 9) ||
+        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8 || decoded['database_version'] == 9 || decoded['database_version'] == 10) ||
         decoded['tables'] is! Map<String, dynamic>) {
       throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
     }
@@ -363,13 +370,30 @@ class DatabaseHelper {
   Future<Map<String, int>> summary() async {
     final db = await database;
     final products = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
-    final low = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM (SELECT p.id FROM products p LEFT JOIN batches b ON b.product_id=p.id GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock)')) ?? 0;
-    final expiry = Sqflite.firstIntValue(await db.rawQuery("SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date('now','+90 days')")) ?? 0;
+    final low = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM (SELECT p.id FROM products p LEFT JOIN batches b ON b.product_id=p.id AND b.deleted_at IS NULL WHERE p.deleted_at IS NULL GROUP BY p.id HAVING COALESCE(SUM(b.qty),0)<=p.min_stock)')) ?? 0;
+    final expiryCutoff = DateTime.now().add(const Duration(days: 90));
+    final expiryCutoffDate = '${expiryCutoff.year.toString().padLeft(4, '0')}-${expiryCutoff.month.toString().padLeft(2, '0')}-${expiryCutoff.day.toString().padLeft(2, '0')}';
+    final expiry = Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT COUNT(*) FROM batches WHERE deleted_at IS NULL AND qty>0 AND expiry_date IS NOT NULL AND date(expiry_date)<=date(?)',
+      [expiryCutoffDate],
+    )) ?? 0;
     final now = DateTime.now();
-    final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
-    final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
+    final dayStart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final tomorrow = now.add(const Duration(days: 1));
+    final dayEnd = '${tomorrow.year.toString().padLeft(4, '0')}-${tomorrow.month.toString().padLeft(2, '0')}-${tomorrow.day.toString().padLeft(2, '0')}';
     final sales = Sqflite.firstIntValue(await db.rawQuery(
-      'SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales WHERE created_at>=? AND created_at<?',
+      """SELECT CAST(COALESCE(SUM(total),0) AS INTEGER) FROM sales
+      WHERE date(CASE
+        WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) >= date(?) AND date(CASE
+        WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) < date(?)""",
       [dayStart, dayEnd],
     )) ?? 0;
     return {'products': products, 'low': low, 'expiry': expiry, 'sales': sales};
@@ -381,11 +405,133 @@ class DatabaseHelper {
       SELECT p.id,p.name,p.barcode,
         (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
         COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price
-      FROM products p LEFT JOIN batches b ON b.product_id=p.id
-      WHERE p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?
-        OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode LIKE ?)
+      FROM products p LEFT JOIN batches b ON b.product_id=p.id AND b.deleted_at IS NULL
+      WHERE p.deleted_at IS NULL AND (p.name LIKE ? OR COALESCE(p.barcode,'') LIKE ?
+        OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode LIKE ?))
       GROUP BY p.id ORDER BY p.name
     """, ['%$q%', '%$q%', '%$q%']);
+  }
+
+  /// Updates the current selling price for every active batch of a medicine.
+  /// Sale-item unit_price snapshots are deliberately left unchanged.
+  Future<int> updateProductSellingPrice({
+    required int productId,
+    required double sellingPrice,
+  }) async {
+    if (sellingPrice < 0 || !sellingPrice.isFinite) {
+      throw Exception('ရောင်းဈေး မှန်ကန်စွာ ဖြည့်ပါ');
+    }
+    final db = await database;
+    return db.transaction((txn) async {
+      final product = await txn.query(
+        'products',
+        columns: ['id'],
+        where: 'id=? AND deleted_at IS NULL',
+        whereArgs: [productId],
+        limit: 1,
+      );
+      if (product.isEmpty) throw Exception('ဆေးစာရင်း မတွေ့ပါ');
+      final batches = await txn.query(
+        'batches',
+        columns: ['id'],
+        where: 'product_id=? AND deleted_at IS NULL',
+        whereArgs: [productId],
+      );
+      if (batches.isEmpty) {
+        throw Exception('ဒီဆေးအတွက် Stock Batch မရှိသေးပါ။ အဝယ်စာရင်းမှ Stock အရင်ထည့်ပါ။');
+      }
+      for (final batch in batches) {
+        final id = (batch['id'] as num).toInt();
+        await txn.update(
+          'batches',
+          {'selling_price': sellingPrice},
+          where: 'id=?',
+          whereArgs: [id],
+        );
+        await _queueSyncRow(txn, 'batches', id);
+      }
+      return batches.length;
+    });
+  }
+
+  /// Returns active stock batches with supplier metadata for cleanup/audit.
+  /// Empty supplier values are kept separate so mistaken imports are easy to find.
+  Future<List<Map<String, Object?>>> stockBatchesForCleanup(
+    String query, {bool missingSupplierOnly = false}
+  ) async {
+    final db = await database;
+    final supplierClause = missingSupplierOnly
+        ? "AND (b.supplier IS NULL OR TRIM(b.supplier) = '')"
+        : '';
+    return db.rawQuery("""
+      SELECT b.id AS batch_id, b.product_id, p.name AS product_name,
+        p.barcode, b.supplier, b.qty, b.buying_cost, b.selling_price,
+        b.expiry_date, b.created_at,
+        (SELECT COUNT(*) FROM purchase_items pi WHERE pi.batch_id=b.id) AS purchase_refs,
+        (SELECT COUNT(*) FROM sale_items si WHERE si.batch_id=b.id) AS sale_refs,
+        (SELECT COUNT(*) FROM stock_movements sm WHERE sm.batch_id=b.id) AS movement_refs
+      FROM batches b JOIN products p ON p.id=b.product_id
+      WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL
+        $supplierClause
+        AND (p.name LIKE ? OR COALESCE(b.supplier,'') LIKE ?
+          OR COALESCE(p.barcode,'') LIKE ? OR CAST(b.id AS TEXT) LIKE ?)
+      ORDER BY CASE WHEN b.supplier IS NULL OR TRIM(b.supplier)='' THEN 0 ELSE 1 END,
+        p.name COLLATE NOCASE, b.created_at DESC, b.id DESC
+    """, ['%$query%', '%$query%', '%$query%', '%$query%']);
+  }
+
+  /// Soft-deletes only an unreferenced batch. Historical purchase/sale/movement
+  /// records are never detached or erased. The tombstone is synced as an upsert.
+  Future<void> softDeleteUnreferencedBatch(int batchId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('batches',
+        where: 'id=? AND deleted_at IS NULL', whereArgs: [batchId], limit: 1);
+      if (rows.isEmpty) throw Exception('ရွေးထားသော Batch မတွေ့ပါ သို့မဟုတ် ဖျက်ပြီးသားဖြစ်သည်');
+      final refs = await txn.rawQuery("""
+        SELECT
+          (SELECT COUNT(*) FROM purchase_items WHERE batch_id=?) AS purchases,
+          (SELECT COUNT(*) FROM sale_items WHERE batch_id=?) AS sales,
+          (SELECT COUNT(*) FROM stock_movements WHERE batch_id=?) AS movements
+      """, [batchId, batchId, batchId]);
+      final row = refs.first;
+      final purchases = (row['purchases'] as num).toInt();
+      final sales = (row['sales'] as num).toInt();
+      final movements = (row['movements'] as num).toInt();
+      if (purchases + sales + movements > 0) {
+        throw Exception('ဒီ Batch ကို အဝယ်/အရောင်း/Stock လှုပ်ရှားမှုမှတ်တမ်းများက အသုံးပြုထားသောကြောင့် တိုက်ရိုက်ဖျက်မရပါ။ Transaction Correction မှတစ်ဆင့် ပြင်ဆင်ပါ။');
+      }
+      final now = DateTime.now().toUtc().toIso8601String();
+      await txn.update('batches', {'deleted_at': now},
+        where: 'id=?', whereArgs: [batchId]);
+      await _queueSyncRow(txn, 'batches', batchId);
+    });
+  }
+
+  /// Soft-deletes an empty catalogue item only when no active batches or
+  /// historical sale/purchase rows depend on it.
+  Future<void> softDeleteUnusedProduct(int productId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('products',
+        where: 'id=? AND deleted_at IS NULL', whereArgs: [productId], limit: 1);
+      if (rows.isEmpty) throw Exception('ဆေးစာရင်း မတွေ့ပါ သို့မဟုတ် ဖျက်ပြီးသားဖြစ်သည်');
+      final counts = await txn.rawQuery("""
+        SELECT
+          (SELECT COUNT(*) FROM batches WHERE product_id=? AND deleted_at IS NULL) AS batches,
+          (SELECT COUNT(*) FROM sale_items WHERE product_id=?) AS sales,
+          (SELECT COUNT(*) FROM purchase_items WHERE product_id=?) AS purchases
+      """, [productId, productId, productId]);
+      final c = counts.first;
+      if (((c['batches'] as num).toInt() + (c['sales'] as num).toInt() +
+          (c['purchases'] as num).toInt()) > 0) {
+        throw Exception('ဒီဆေးမှာ Batch သို့မဟုတ် အဝယ်/အရောင်းမှတ်တမ်းရှိနေသေးသောကြောင့် ဖျက်မရပါ။ အရင်ဆုံး Batch နှင့် Transaction ကို စစ်ဆေးပါ။');
+      }
+      final now = DateTime.now().toUtc().toIso8601String();
+      await txn.update('products', {'deleted_at': now},
+        where: 'id=?', whereArgs: [productId]);
+      await _queueSyncRow(txn, 'products', productId);
+    });
   }
 
   Future<int> linkManufacturerBarcode({required int productId, required String barcode}) async {
@@ -421,10 +567,10 @@ class DatabaseHelper {
     final rows = await db.rawQuery("""
       SELECT p.id,p.name,p.barcode,
         (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
-        COALESCE((SELECT SUM(b.qty) FROM batches b WHERE b.product_id=p.id),0) AS qty,
-        COALESCE((SELECT MAX(b.selling_price) FROM batches b WHERE b.product_id=p.id),0) AS price
+        COALESCE((SELECT SUM(b.qty) FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL),0) AS qty,
+        COALESCE((SELECT MAX(b.selling_price) FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL),0) AS price
       FROM products p
-      WHERE p.barcode=? OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode=?)
+      WHERE p.deleted_at IS NULL AND (p.barcode=? OR EXISTS(SELECT 1 FROM product_barcodes pb WHERE pb.product_id=p.id AND pb.barcode=?))
       LIMIT 2
     """, [code, code]);
     return rows.length == 1 ? rows.first : null;
@@ -472,21 +618,24 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> alerts() async {
     final db = await database;
+    final expiryCutoff = DateTime.now().add(const Duration(days: 90));
+    final expiryCutoffDate = '${expiryCutoff.year.toString().padLeft(4, '0')}-${expiryCutoff.month.toString().padLeft(2, '0')}-${expiryCutoff.day.toString().padLeft(2, '0')}';
     return db.rawQuery("""
       SELECT p.name, 'Low stock' AS type,
         COALESCE(SUM(b.qty),0) AS qty, p.min_stock AS min_stock,
         NULL AS expiry_date
-      FROM products p LEFT JOIN batches b ON b.product_id=p.id
+      FROM products p LEFT JOIN batches b ON b.product_id=p.id AND b.deleted_at IS NULL
+      WHERE p.deleted_at IS NULL
       GROUP BY p.id
       HAVING COALESCE(SUM(b.qty),0)<=p.min_stock
       UNION ALL
       SELECT p.name, 'Expiry:' AS type, b.qty AS qty,
         NULL AS min_stock, b.expiry_date AS expiry_date
       FROM batches b JOIN products p ON p.id=b.product_id
-      WHERE b.qty>0 AND b.expiry_date IS NOT NULL
-        AND date(b.expiry_date)<=date('now','+90 days')
+      WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND b.qty>0 AND b.expiry_date IS NOT NULL
+        AND date(b.expiry_date)<=date(?)
       ORDER BY type, name
-    """);
+    """, [expiryCutoffDate]);
   }
 
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
@@ -653,7 +802,7 @@ class DatabaseHelper {
     return db.transaction((txn) async {
       final product = await txn.query('products', where: 'id=?', whereArgs: [productId], limit: 1);
       if (product.isEmpty) throw Exception('ဆေးမတွေ့ပါ');
-      final batches = await txn.query('batches', where: 'product_id=?', whereArgs: [productId], orderBy: 'CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC');
+      final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL', whereArgs: [productId], orderBy: 'CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC');
       final systemQty = batches.fold<double>(0, (sum, row) => sum + ((row['qty'] as num?)?.toDouble() ?? 0));
       final difference = countedQty - systemQty;
       final now = DateTime.now().toIso8601String();
@@ -719,7 +868,7 @@ class DatabaseHelper {
     if (qty <= 0 || price < 0) throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
     final db = await database;
     return db.transaction((txn) async {
-      final batches = await txn.query('batches', where: 'product_id=? AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
+      final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
       final available = batches.fold<double>(0, (sum, b) => sum + ((b['qty'] as num?)?.toDouble() ?? 0));
       if (available < qty) throw Exception('လက်ကျန်မလုံလောက်ပါ (Available: $available)');
       final now = DateTime.now().toIso8601String();
@@ -769,7 +918,7 @@ class DatabaseHelper {
         if (qty <= 0 || price < 0) throw Exception('အရေအတွက်/ဈေးနှုန်း မမှန်ပါ');
         final product = await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [productId], limit: 1);
         if (product.isEmpty) throw Exception('ဆေးစာရင်းထဲတွင် မတွေ့ပါ');
-        final batches = await txn.query('batches', where: 'product_id=? AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
+        final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
         final available = batches.fold<double>(0, (sum, b) => sum + ((b['qty'] as num?)?.toDouble() ?? 0));
         if (available < qty) throw Exception('${product.first['name']} လက်ကျန်မလုံလောက်ပါ (ကျန် $available)');
         prepared.add({'product_id': productId, 'qty': qty, 'price': price, 'name': product.first['name'], 'batches': batches});
@@ -835,7 +984,7 @@ class DatabaseHelper {
         ), 0) AS purchase_total
       FROM supplier_names n
       LEFT JOIN suppliers s ON LOWER(TRIM(s.name)) = LOWER(n.name)
-      LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name)
+      LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name) AND b.deleted_at IS NULL
       WHERE n.name LIKE ? COLLATE NOCASE
       GROUP BY n.name
       ORDER BY n.name COLLATE NOCASE
@@ -851,7 +1000,7 @@ class DatabaseHelper {
         COALESCE(SUM(b.qty), 0) AS stock_qty,
         COALESCE((
           SELECT bx.buying_cost FROM batches bx
-          WHERE bx.product_id = p.id
+          WHERE bx.product_id = p.id AND bx.deleted_at IS NULL
             AND LOWER(TRIM(COALESCE(bx.supplier, ''))) = LOWER(TRIM(?))
           ORDER BY bx.created_at DESC, bx.id DESC LIMIT 1
         ), 0) AS buying_cost,
@@ -865,7 +1014,8 @@ class DatabaseHelper {
         COUNT(DISTINCT b.id) AS batch_count
       FROM batches b
       INNER JOIN products p ON p.id = b.product_id
-      WHERE LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
+      WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
       GROUP BY p.id, p.name
       ORDER BY p.name COLLATE NOCASE
     """, [supplierName, supplierName, supplierName]);
@@ -942,30 +1092,130 @@ class DatabaseHelper {
     });
   }
 
+  Future<List<Map<String, Object?>>> expenseHistory() async {
+    final db = await database;
+    final now = DateTime.now();
+    final monthStart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-01';
+    final nextMonth = DateTime(now.year, now.month + 1, 1);
+    final nextMonthStart = '${nextMonth.year.toString().padLeft(4, '0')}-${nextMonth.month.toString().padLeft(2, '0')}-01';
+    return db.rawQuery("""
+      SELECT id, category, amount, description,
+        CASE
+          WHEN created_at LIKE '%Z'
+            OR created_at LIKE '%+__:__'
+            OR created_at LIKE '%-__:__'
+          THEN datetime(created_at, 'localtime')
+          ELSE created_at
+        END AS local_created_at
+      FROM expenses
+      WHERE date(CASE
+        WHEN created_at LIKE '%Z'
+          OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) >= date(?)
+      AND date(CASE
+        WHEN created_at LIKE '%Z'
+          OR created_at LIKE '%+__:__'
+          OR created_at LIKE '%-__:__'
+        THEN datetime(created_at, 'localtime')
+        ELSE created_at
+      END) < date(?)
+      ORDER BY local_created_at DESC, id DESC
+    """, [monthStart, nextMonthStart]);
+  }
+
+  // Normalize legacy UTC/offset timestamps to this device's local wall time
+  // for date-based reports. Naive timestamps are already local wall times.
+  static const String _reportLocalTimestamp = """
+    CASE
+      WHEN s.created_at LIKE '%Z'
+        OR s.created_at LIKE '%+__:__'
+        OR s.created_at LIKE '%-__:__'
+      THEN datetime(s.created_at, 'localtime')
+      ELSE s.created_at
+    END
+  """;
+
+  Future<List<Map<String, Object?>>> monthlySalesDetails() async {
+    final db = await database;
+    final now = DateTime.now();
+    final monthStart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-01';
+    final next = DateTime(now.year, now.month + 1, 1);
+    final nextMonthStart = '${next.year.toString().padLeft(4, '0')}-${next.month.toString().padLeft(2, '0')}-01';
+    return db.rawQuery("""
+      SELECT s.id AS sale_id, s.receipt_number, s.total AS sale_total,
+        s.profit AS sale_profit,
+        $_reportLocalTimestamp AS local_created_at,
+        p.name AS product_name, si.qty, si.unit_price, si.unit_cost,
+        (si.qty * si.unit_price) AS line_total
+      FROM sales s
+      INNER JOIN sale_items si ON si.sale_id = s.id
+      INNER JOIN products p ON p.id = si.product_id
+      WHERE date(
+        CASE
+          WHEN s.created_at LIKE '%Z'
+            OR s.created_at LIKE '%+__:__'
+            OR s.created_at LIKE '%-__:__'
+          THEN datetime(s.created_at, 'localtime')
+          ELSE s.created_at
+        END
+      ) >= date(?) AND date(
+        CASE
+          WHEN s.created_at LIKE '%Z'
+            OR s.created_at LIKE '%+__:__'
+            OR s.created_at LIKE '%-__:__'
+          THEN datetime(s.created_at, 'localtime')
+          ELSE s.created_at
+        END
+      ) < date(?)
+      ORDER BY local_created_at DESC, s.id DESC, si.id ASC
+    """, [monthStart, nextMonthStart]);
+  }
+
   Future<Map<String, double>> report() async {
     final db = await database;
     final now = DateTime.now();
-    final dayStart = DateTime(now.year, now.month, now.day).toIso8601String();
-    final dayEnd = DateTime(now.year, now.month, now.day).add(const Duration(days: 1)).toIso8601String();
-    final monthStart = DateTime(now.year, now.month, 1).toIso8601String();
-    final nextMonthStart = DateTime(now.year, now.month + 1, 1).toIso8601String();
+    String date(int year, int month, int day) =>
+        '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+    final dayStart = date(now.year, now.month, now.day);
+    final dayEndDate = now.add(const Duration(days: 1));
+    final dayEnd = date(dayEndDate.year, dayEndDate.month, dayEndDate.day);
+    final monthStart = date(now.year, now.month, 1);
+    final nextMonth = DateTime(now.year, now.month + 1, 1);
+    final nextMonthStart = date(nextMonth.year, nextMonth.month, 1);
     Future<Map<String, Object?>> totals(String start, String end) async {
       final rows = await db.rawQuery(
         '''SELECT
           COALESCE((SELECT SUM(s.total) FROM sales s
-            WHERE s.created_at>=? AND s.created_at<?),0) AS sales,
+            WHERE date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) >= date(?)
+              AND date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) < date(?)),0) AS sales,
           COALESCE((SELECT SUM((si.unit_price-si.unit_cost)*si.qty)
             FROM sale_items si INNER JOIN sales s ON s.id=si.sale_id
-            WHERE s.created_at>=? AND s.created_at<?),0) AS profit''',
+            WHERE date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) >= date(?)
+              AND date(CASE
+              WHEN s.created_at LIKE '%Z' OR s.created_at LIKE '%+__:__'
+                OR s.created_at LIKE '%-__:__'
+              THEN datetime(s.created_at, 'localtime') ELSE s.created_at END) < date(?)),0) AS profit''',
         [start, end, start, end]);
       return rows.first;
     }
     final day = await totals(dayStart, dayEnd);
     final month = await totals(monthStart, nextMonthStart);
-    final expenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [dayStart, dayEnd]);
-    final monthExpenses = await db.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
-    final monthPurchases = await db.rawQuery('SELECT COALESCE(SUM(total),0) AS total FROM purchase_headers WHERE created_at>=? AND created_at<?', [monthStart, nextMonthStart]);
-    final stock = await db.rawQuery('SELECT COALESCE(SUM(b.qty),0) AS qty, COALESCE(SUM(b.qty * COALESCE(b.buying_cost,0)),0) AS value FROM batches b');
+    final expenses = await db.rawQuery('''SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)>=date(?) AND date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)<date(?)''', [dayStart, dayEnd]);
+    final monthExpenses = await db.rawQuery('''SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)>=date(?) AND date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)<date(?)''', [monthStart, nextMonthStart]);
+    final monthPurchases = await db.rawQuery('''SELECT COALESCE(SUM(total),0) AS total FROM purchase_headers WHERE date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)>=date(?) AND date(CASE WHEN created_at LIKE '%Z' OR created_at LIKE '%+__:__' OR created_at LIKE '%-__:__' THEN datetime(created_at, 'localtime') ELSE created_at END)<date(?)''', [monthStart, nextMonthStart]);
+    final stock = await db.rawQuery('SELECT COALESCE(SUM(b.qty),0) AS qty, COALESCE(SUM(b.qty * COALESCE(b.buying_cost,0)),0) AS value FROM batches b WHERE b.deleted_at IS NULL');
     return {
       'sales': (day['sales'] as num).toDouble(), 'profit': (day['profit'] as num).toDouble(),
       'expenses': (expenses.first['total'] as num).toDouble(),

@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sqflite/sqflite.dart';
 import '../database/database_helper.dart';
+import '../services/cloud_sync_coordinator.dart';
 import '../main.dart';
 
 class CloudSetupGate extends StatefulWidget {
@@ -15,15 +17,71 @@ class CloudSetupGate extends StatefulWidget {
   State<CloudSetupGate> createState() => _CloudSetupGateState();
 }
 
-class _CloudSetupGateState extends State<CloudSetupGate> {
+class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObserver {
   bool loading = true;
   String? error;
   String? pharmacyName;
+  bool _autoSyncRunning = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((results) {
+      if (results.any((result) => result != ConnectivityResult.none)) {
+        unawaited(_runAutoSync());
+      }
+    });
     _checkAccount();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _connectivitySubscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_runAutoSync());
+    }
+  }
+
+  Future<void> _runAutoSync() async {
+    if (_autoSyncRunning || !mounted ||
+        Supabase.instance.client.auth.currentUser == null) return;
+    _autoSyncRunning = true;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final rows = await db.query('sync_state',
+        columns: ['key', 'value'],
+        where: 'key IN (?, ?, ?)',
+        whereArgs: ['pharmacy_id', 'device_uuid', 'catalogue_seed_completed_at'],
+      );
+      final state = <String, String>{
+        for (final row in rows)
+          row['key'].toString(): (row['value'] ?? '').toString(),
+      };
+      if ((state['pharmacy_id'] ?? '').isEmpty ||
+          (state['device_uuid'] ?? '').isEmpty) return;
+      // A second phone has no local seed marker. Enable auto-sync only after
+      // the shared Cloud catalogue exists, so an empty new pharmacy is never
+      // populated from an unreviewed device in the background.
+      final cloudProducts = await Supabase.instance.client
+          .from('products').select('id')
+          .eq('pharmacy_id', state['pharmacy_id']!).limit(1);
+      if (cloudProducts.isEmpty) return;
+      // A single coordinator serializes this workflow against manual Sync actions.
+      await CloudSyncCoordinator.instance.autoSync();
+    } catch (_) {
+      // Keep offline-first use uninterrupted; diagnostics remain available
+      // from the Cloud Sync screen when the network is restored.
+    } finally {
+      _autoSyncRunning = false;
+    }
   }
 
   Future<void> _checkAccount() async {
@@ -118,11 +176,31 @@ class _CloudSetupGateState extends State<CloudSetupGate> {
       final name = pharmacy is Map
           ? (pharmacy['name']?.toString() ?? 'Hein ဆေးဆိုင်')
           : 'Hein ဆေးဆိုင်';
+      final pharmacyId = row['pharmacy_id'].toString();
       await _saveCloudIdentity(
-        row['pharmacy_id'].toString(),
+        pharmacyId,
         userId: userId,
         name: name,
       );
+      // Each installation keeps its own local UUID; never borrow another
+      // phone's first registered device identity from the Cloud.
+      final deviceId = await _deviceId();
+      final platform = kIsWeb
+          ? 'web'
+          : defaultTargetPlatform == TargetPlatform.windows
+              ? 'windows'
+              : 'android';
+      await Supabase.instance.client.rpc('register_pharmacy_device', params: {
+        'p_pharmacy_id': pharmacyId,
+        'p_device_id': deviceId,
+        'p_device_label': platform == 'android'
+            ? 'Hein Pharmacy Android'
+            : platform == 'windows'
+                ? 'Hein Pharmacy Windows'
+                : 'Hein Pharmacy Web',
+        'p_platform': platform,
+      });
+      unawaited(_runAutoSync());
       if (mounted) {
         setState(() {
           pharmacyName = name;
@@ -308,7 +386,7 @@ class _AccountScreenState extends State<_AccountScreen> {
             padding: const EdgeInsets.all(24),
             shrinkWrap: true,
             children: [
-              const Icon(Icons.cloud_sync_outlined, size: 64, color: Color(0xFF185447)),
+              const Icon(Icons.cloud_sync_outlined, size: 64, color: Color(0xFF087F83)),
               const SizedBox(height: 14),
               const Text('ဖုန်းများနှင့် ကွန်ပျူတာ ချိတ်ဆက်ရန်', textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),

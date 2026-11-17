@@ -311,40 +311,87 @@ class _OperationsScreenState extends State<OperationsScreen> {
     final rows = await DatabaseHelper.instance.products('');
     if (!mounted) return;
     int? selectedId;
+    String medicineQuery = '';
+    final medicineSearchController = TextEditingController();
     final chosen = await showDialog<int>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, refreshDialog) => AlertDialog(
-          title: const Text('မူရင်း Barcode ကို ဆေးအမည်နှင့် ချိတ်ရန်'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Scan ဖတ်ထားသော Barcode'),
-              SelectableText(scanned.trim(), style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                value: selectedId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'ဆေးအမည် ရှာရွေးပါ', border: OutlineInputBorder()),
-                items: rows.map((row) => DropdownMenuItem<int>(
-                  value: row['id'] as int,
-                  child: Text(row['name'].toString(), overflow: TextOverflow.ellipsis),
-                )).toList(),
-                onChanged: (value) => refreshDialog(() => selectedId = value),
+        builder: (context, refreshDialog) {
+          final query = medicineQuery.trim().toLowerCase();
+          final filteredRows = rows.where((row) =>
+            (row['name'] ?? '').toString().toLowerCase().contains(query) ||
+            (row['barcode'] ?? '').toString().toLowerCase().contains(query) ||
+            (row['manufacturer_barcodes'] ?? '').toString().toLowerCase().contains(query)
+          ).toList();
+          return AlertDialog(
+            title: const Text('မူရင်း Barcode ကို ဆေးအမည်နှင့် ချိတ်ရန်'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Scan ဖတ်ထားသော Barcode'),
+                  SelectableText(scanned.trim(), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: medicineSearchController,
+                    autofocus: true,
+                    onChanged: (value) => refreshDialog(() => medicineQuery = value),
+                    decoration: InputDecoration(
+                      labelText: 'ဆေးအမည် ရှာရန်',
+                      hintText: 'ဆေးနာမည် သို့မဟုတ် Barcode ရိုက်ရှာပါ',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: medicineQuery.isEmpty ? null : IconButton(
+                        tooltip: 'ရှင်းရန်',
+                        onPressed: () {
+                          medicineSearchController.clear();
+                          refreshDialog(() => medicineQuery = '');
+                        },
+                        icon: const Icon(Icons.clear),
+                      ),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('တွေ့ရှိသောဆေး ${filteredRows.length} မျိုး'),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    height: 280,
+                    child: filteredRows.isEmpty
+                      ? const Center(child: Text('ရှာတွေ့သောဆေးမရှိပါ'))
+                      : ListView.builder(
+                          itemCount: filteredRows.length,
+                          itemBuilder: (context, index) {
+                            final row = filteredRows[index];
+                            final id = (row['id'] as num).toInt();
+                            final selected = selectedId == id;
+                            return ListTile(
+                              dense: true,
+                              selected: selected,
+                              leading: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                              title: Text(row['name'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis),
+                              subtitle: Text('လက်ကျန် ${row['qty']}'),
+                              onTap: () => refreshDialog(() => selectedId = id),
+                            );
+                          },
+                        ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('မလုပ်တော့ပါ')),
+              FilledButton(
+                onPressed: selectedId == null ? null : () => Navigator.pop(dialogContext, selectedId),
+                child: const Text('ဆေးနှင့်ချိတ်ပြီး Save'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('မလုပ်တော့ပါ')),
-            FilledButton(
-              onPressed: selectedId == null ? null : () => Navigator.pop(dialogContext, selectedId),
-              child: const Text('ဆေးနှင့်ချိတ်ပြီး Save'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
+    medicineSearchController.dispose();
     if (chosen == null || !mounted) return;
     try {
       await DatabaseHelper.instance.linkManufacturerBarcode(productId: chosen, barcode: scanned);
@@ -471,6 +518,27 @@ class _OperationsScreenState extends State<OperationsScreen> {
   Widget build(BuildContext context) {
     if (widget.mode == 'Sales') return const MultiSaleScreen();
     if (widget.mode == 'Reports') return reportPage();
+    if (widget.mode == 'Expenses') {
+      return Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: ListView(padding: const EdgeInsets.all(18), children: [
+          field(category, 'အသုံးစရိတ်အမျိုးအစား'),
+          field(amount, 'ငွေပမာဏ (MMK)', type: TextInputType.number),
+          field(description, 'မှတ်ချက်'),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: busy ? null : save,
+            icon: const Icon(Icons.save),
+            label: Text(busy ? 'သိမ်းဆည်းနေသည်...' : 'အသုံးစရိတ် သိမ်းမည်'),
+          ),
+          const Divider(height: 32),
+          Text('အသုံးစရိတ်မှတ်တမ်း',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          expenseHistory(),
+        ]),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: ListView(padding: const EdgeInsets.all(18), children: [
@@ -614,23 +682,87 @@ class _OperationsScreenState extends State<OperationsScreen> {
               ),
             ),
           ],
-        ] else ...[
-          field(category, 'အသုံးစရိတ်အမျိုးအစား'),
-          field(amount, 'ငွေပမာဏ (MMK)', type: TextInputType.number),
-          field(description, 'မှတ်ချက်'),
-        ],
+        ] else ...[],
         const SizedBox(height: 8),
         FilledButton.icon(onPressed: busy ? null : save, icon: const Icon(Icons.save), label: Text(busy ? 'သိမ်းဆည်းနေသည်...' : 'သိမ်းမည်')),
       ]),
     );
   }
 
+  Widget expenseHistory() => FutureBuilder<List<Map<String, Object?>>>(
+    future: DatabaseHelper.instance.expenseHistory(),
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Padding(
+          padding: EdgeInsets.all(20),
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+      if (snapshot.hasError) {
+        return Text('အသုံးစရိတ်မှတ်တမ်း ဖတ်မရပါ: ${snapshot.error}');
+      }
+      final rows = snapshot.data ?? [];
+      if (rows.isEmpty) {
+        return const Card(
+          child: Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('အသုံးစရိတ်မှတ်တမ်း မရှိသေးပါ'),
+          ),
+        );
+      }
+      double total = 0;
+      for (final row in rows) {
+        total += (row['amount'] as num?)?.toDouble() ?? 0;
+      }
+      String two(int n) => n.toString().padLeft(2, '0');
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.account_balance_wallet_outlined),
+            title: const Text('အသုံးစရိတ် စုစုပေါင်း'),
+            subtitle: Text('${rows.length} ကြိမ်'),
+            trailing: Text('${total.toStringAsFixed(0)} MMK',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ),
+        for (final row in rows)
+          Builder(builder: (context) {
+            final timestamp = DateTime.tryParse((row['local_created_at'] ?? '').toString());
+            final dateLabel = timestamp == null
+                ? 'ရက်စွဲမသိ'
+                : '${timestamp.year}-${two(timestamp.month)}-${two(timestamp.day)}';
+            final timeLabel = timestamp == null
+                ? '--:--'
+                : '${two(timestamp.hour)}:${two(timestamp.minute)}';
+            final amountValue = (row['amount'] as num?)?.toDouble() ?? 0;
+            final note = (row['description'] ?? '').toString().trim();
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.receipt_long_outlined),
+                title: Text((row['category'] ?? 'အမျိုးအစားမသတ်မှတ်').toString()),
+                subtitle: Text('$dateLabel  •  $timeLabel'
+                    '${note.isEmpty ? '' : '\\nမှတ်ချက်: $note'}'),
+                isThreeLine: note.isNotEmpty,
+                trailing: Text('${amountValue.toStringAsFixed(0)} MMK',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            );
+          }),
+      ]);
+    },
+  );
+
   Widget reportPage() => Scaffold(
     appBar: AppBar(title: const Text('အစီရင်ခံစာ')),
     body: FutureBuilder<Map<String, double>>(
       future: DatabaseHelper.instance.report(),
       builder: (context, s) {
-        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        if (s.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (s.hasError || !s.hasData) {
+          return Center(child: Text('အစီရင်ခံစာ ဖတ်မရပါ: ${s.error ?? ''}'));
+        }
         final r = s.data!;
         return ListView(padding: const EdgeInsets.all(18), children: [
           Text('ယနေ့စာရင်း', style: Theme.of(context).textTheme.titleLarge),
@@ -648,10 +780,93 @@ class _OperationsScreenState extends State<OperationsScreen> {
           reportTile('လစဉ်အသုံးစရိတ်', r['monthExpenses']!),
           reportTile('လစဉ် အသုံးစရိတ်နုတ်ပြီး အမြတ်', r['monthProfit']! - r['monthExpenses']!),
           const Divider(height: 28),
+          Text('ယခုလ အရောင်းမှတ်တမ်းအသေးစိတ်',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          FutureBuilder<List<Map<String, Object?>>>(
+            future: DatabaseHelper.instance.monthlySalesDetails(),
+            builder: (context, detailSnapshot) {
+              if (detailSnapshot.connectionState != ConnectionState.done) {
+                return const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (detailSnapshot.hasError) {
+                return Text('အရောင်းမှတ်တမ်း ဖတ်မရပါ: ${detailSnapshot.error}');
+              }
+              final rows = detailSnapshot.data ?? [];
+              if (rows.isEmpty) {
+                return const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text('ယခုလအတွင်း အရောင်းမှတ်တမ်း မရှိသေးပါ'),
+                  ),
+                );
+              }
+              final grouped = <int, List<Map<String, Object?>>>{};
+              for (final row in rows) {
+                final id = (row['sale_id'] as num).toInt();
+                grouped.putIfAbsent(id, () => []).add(row);
+              }
+              return Column(
+                children: grouped.entries.map((entry) {
+                  final items = entry.value;
+                  final sale = items.first;
+                  final timestamp = DateTime.tryParse(
+                    (sale['local_created_at'] ?? '').toString(),
+                  );
+                  String two(int value) => value.toString().padLeft(2, '0');
+                  final dateLabel = timestamp == null
+                      ? 'ရက်စွဲမသိ'
+                      : '${timestamp.year}-${two(timestamp.month)}-${two(timestamp.day)}';
+                  final timeLabel = timestamp == null
+                      ? '--:--'
+                      : '${two(timestamp.hour)}:${two(timestamp.minute)}';
+                  final total = (sale['sale_total'] as num?)?.toDouble() ?? 0;
+                  return Card(
+                    child: ExpansionTile(
+                      key: PageStorageKey('monthly-sale-${entry.key}'),
+                      title: Text('$dateLabel  •  $timeLabel',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        '${sale['receipt_number'] ?? ''}  |  ${total.toStringAsFixed(0)} MMK',
+                      ),
+                      children: [
+                        for (final item in items)
+                          ListTile(
+                            dense: true,
+                            title: Text('${item['product_name'] ?? 'ဆေးအမည်မသိ'}'),
+                            subtitle: Text(
+                              'အရေအတွက်: ${item['qty']} × ${((item['unit_price'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)} MMK',
+                            ),
+                            trailing: Text(
+                              '${((item['line_total'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)} MMK',
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: Text('ဘောင်ချာစုစုပေါင်း: ${total.toStringAsFixed(0)} MMK'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              );
+            },
+          ),
+          const Divider(height: 28),
           Text('လက်ရှိ Stock တန်ဖိုး', style: Theme.of(context).textTheme.titleLarge),
           reportTile('လက်ကျန်အရေအတွက်', r['stockQty']!),
           reportTile('ဝယ်ဈေးအခြေခံ Stock တန်ဖိုး', r['stockValue']!),
-          const Padding(padding: EdgeInsets.only(top: 12), child: Text('မှတ်ချက် - အမြတ်ကို ရောင်းချခဲ့သော Batch တစ်ခုချင်းစီ၏ ဝယ်ဈေးအပေါ်တွက်ချက်ထားသည်။')),
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: Text('မှတ်ချက် - အမြတ်ကို ရောင်းချခဲ့သော Batch တစ်ခုချင်းစီ၏ ဝယ်ဈေးအပေါ်တွက်ချက်ထားသည်။'),
+          ),
         ]);
       },
     ),
