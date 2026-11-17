@@ -182,6 +182,31 @@ jobs:
                   raise SystemExit("Could not find android block in Gradle file")
               text = text.replace("android {", "android {\n" + block, 1)
               path.write_text(text)
+
+          # Re-open android{} at EOF so this release signing assignment wins
+          # over any release buildType declared later by Flutter templates.
+          text = path.read_text()
+          if path.suffix == ".kts":
+              text += """
+          android {
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("persistentDebug")
+                  }
+              }
+          }
+          """
+          else:
+              text += """
+          android {
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.persistentDebug
+                  }
+              }
+          }
+          """
+          path.write_text(text)
           print(f"Configured persistent debug signing in {path}")
           PY
       - run: flutter pub get
