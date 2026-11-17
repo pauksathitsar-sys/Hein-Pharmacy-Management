@@ -143,7 +143,7 @@ jobs:
         run: |
           flutter build apk --release --build-number="$((200000 + ${{ github.run_number }}))" \
             --dart-define=SUPABASE_URL=https://qlwjhblferrjeoltkawa.supabase.co \
-            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_PRODUCTION_PUBLISHABLE_KEY }}
+            --dart-define=SUPABASE_ANON_KEY=sb_publishable_o_g09I9HFShIPTZYBDLAEA_jD7hBokS
       - name: Verify APK signature
         run: |
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
@@ -190,7 +190,7 @@ jobs:
         run: |
           flutter build windows --release `
             --dart-define=SUPABASE_URL=https://qlwjhblferrjeoltkawa.supabase.co `
-            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_PRODUCTION_PUBLISHABLE_KEY }}
+            --dart-define=SUPABASE_ANON_KEY=sb_publishable_o_g09I9HFShIPTZYBDLAEA_jD7hBokS
       - name: Bundle Microsoft Visual C++ runtime
         shell: pwsh
         run: |
