@@ -261,6 +261,25 @@ jobs:
             throw "Staging Supabase secrets are required."
           }
           flutter build windows --release --dart-define=SUPABASE_URL="$env:SUPABASE_URL" --dart-define=SUPABASE_ANON_KEY="$env:SUPABASE_ANON_KEY"
+      - name: Bundle Microsoft Visual C++ runtime for clean Windows PCs
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\\Microsoft Visual Studio\\Installer\\vswhere.exe"
+          if (-not (Test-Path $vswhere)) {
+            throw "Visual Studio locator not found; cannot bundle the required C++ runtime."
+          }
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          if (-not $vs) { throw "Visual Studio installation was not found." }
+          $redistRoot = Join-Path $vs "VC\\Redist\\MSVC"
+          $crt = Get-ChildItem $redistRoot -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName "x64\\Microsoft.VC143.CRT" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $crt) { throw "Microsoft Visual C++ x64 runtime files were not found." }
+          $release = "build\\windows\\x64\\runner\\Release"
+          Copy-Item (Join-Path $crt "*.dll") $release -Force
+          Write-Host "Bundled Visual C++ runtime DLLs from $crt"
       - name: Package Windows application
         run: |
           @"
