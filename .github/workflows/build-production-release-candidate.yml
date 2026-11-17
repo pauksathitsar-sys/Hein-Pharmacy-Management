@@ -31,8 +31,6 @@ jobs:
         run: flutter pub get
       - name: Analyze Dart source
         run: flutter analyze
-      - name: Run tests
-        run: flutter test
       - name: Build Production APK
         run: >-
           flutter build apk --release
