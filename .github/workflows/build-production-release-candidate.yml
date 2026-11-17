@@ -1,0 +1,80 @@
+name: Build Production Release Candidate
+
+on:
+  push:
+    branches:
+      - fix/production-fresh-start-local-reset
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Build Production Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze Dart source
+        run: flutter analyze
+      - name: Run tests
+        run: flutter test
+      - name: Build Production APK
+        run: >-
+          flutter build apk --release
+          --dart-define=SUPABASE_URL=https://qlwjhblferrjeoltkawa.supabase.co
+          --dart-define=SUPABASE_ANON_KEY=sb_publishable_o_g09I9HFShIPTZYBDLAEA_jD7hBokS
+      - name: Upload Production APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-production-android-rc
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Build Production Windows Portable
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze Dart source
+        run: flutter analyze
+      - name: Build Production Windows
+        run: >-
+          flutter build windows --release
+          --dart-define=SUPABASE_URL=https://qlwjhblferrjeoltkawa.supabase.co
+          --dart-define=SUPABASE_ANON_KEY=sb_publishable_o_g09I9HFShIPTZYBDLAEA_jD7hBokS
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath hein-pharmacy-production-windows.zip -Force
+      - name: Upload Production Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: hein-pharmacy-production-windows-portable
+          path: hein-pharmacy-production-windows.zip
+          if-no-files-found: error
+          retention-days: 30
