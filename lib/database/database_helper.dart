@@ -22,7 +22,7 @@ class DatabaseHelper {
     }
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 10,
+    _db = await openDatabase(path, version: 11,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -80,6 +80,15 @@ class DatabaseHelper {
           // Link each adjustment movement to its exact parent adjustment.
           // Existing rows remain unlinked and are deliberately not guessed by timestamp.
           await _ensureCloudSyncSchema(db);
+        }
+        if (oldVersion < 11) {
+          // Production Cloud was intentionally reset. Require every existing
+          // installation to clear its stale local business rows/outbox before sync.
+          await db.insert('sync_state', {
+            'key': 'fresh_start_required',
+            'value': 'true',
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
       });
     return _db!;
@@ -216,6 +225,40 @@ class DatabaseHelper {
       'created_at': now,
       'status': 'pending',
     });
+  }
+
+  /// Clears stale local business data after a deliberate Cloud fresh start.
+  /// Keeps local users and the authenticated pharmacy/device identity intact.
+  Future<Map<String, int>> clearLocalOperationalDataForFreshStart() async {
+    final db = await database;
+    const deleteOrder = <String>[
+      'sale_items', 'purchase_items', 'stock_movements', 'stock_adjustments',
+      'batches', 'sales', 'purchase_headers', 'expenses',
+      'product_barcodes', 'suppliers', 'products',
+      'sync_outbox', 'sync_conflicts',
+    ];
+    final counts = <String, int>{};
+    await db.transaction((txn) async {
+      for (final table in deleteOrder) {
+        counts[table] = Sqflite.firstIntValue(
+          await txn.rawQuery('SELECT COUNT(*) FROM $table'),
+        ) ?? 0;
+      }
+      for (final table in deleteOrder) {
+        await txn.delete(table);
+      }
+      // Preserve only the signed-in pharmacy and this installation's identity.
+      await txn.delete(
+        'sync_state',
+        where: "key NOT IN ('pharmacy_id','device_uuid','cloud_enabled','cloud_user_id','pharmacy_name')",
+      );
+      await txn.insert('sync_state', {
+        'key': 'fresh_start_required',
+        'value': 'false',
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }, exclusive: true);
+    return counts;
   }
 
   /// Read-only pre-sync integrity report. Never changes local or cloud data.
