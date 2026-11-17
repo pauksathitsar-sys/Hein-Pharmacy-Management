@@ -314,7 +314,18 @@ jobs:
           [Run]
           Filename: "{app}\hein_pharmacy_management.exe"; Description: "ဟိန်းဆေးဆိုင် ဖွင့်ရန်"; Flags: postinstall nowait skipifsilent
           "@ | Set-Content hein-pharmacy.iss -Encoding UTF8
-          & "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe" hein-pharmacy.iss
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:ChocolateyInstall\lib\innosetup\tools\InnoSetup\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            $iscc = Get-ChildItem -Path "${env:ProgramFiles(x86)}","$env:ProgramFiles" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $iscc) { throw "Inno Setup compiler ISCC.exe was not found after installation." }
+          & $iscc hein-pharmacy.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
           Compress-Archive -Path build/windows/x64/runner/Release/*,build/windows/README.txt -DestinationPath hein-pharmacy-windows.zip -Force
       - uses: actions/upload-artifact@v4
