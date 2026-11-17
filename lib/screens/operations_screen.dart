@@ -311,40 +311,87 @@ class _OperationsScreenState extends State<OperationsScreen> {
     final rows = await DatabaseHelper.instance.products('');
     if (!mounted) return;
     int? selectedId;
+    String medicineQuery = '';
+    final medicineSearchController = TextEditingController();
     final chosen = await showDialog<int>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, refreshDialog) => AlertDialog(
-          title: const Text('မူရင်း Barcode ကို ဆေးအမည်နှင့် ချိတ်ရန်'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Scan ဖတ်ထားသော Barcode'),
-              SelectableText(scanned.trim(), style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                value: selectedId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'ဆေးအမည် ရှာရွေးပါ', border: OutlineInputBorder()),
-                items: rows.map((row) => DropdownMenuItem<int>(
-                  value: row['id'] as int,
-                  child: Text(row['name'].toString(), overflow: TextOverflow.ellipsis),
-                )).toList(),
-                onChanged: (value) => refreshDialog(() => selectedId = value),
+        builder: (context, refreshDialog) {
+          final query = medicineQuery.trim().toLowerCase();
+          final filteredRows = rows.where((row) =>
+            (row['name'] ?? '').toString().toLowerCase().contains(query) ||
+            (row['barcode'] ?? '').toString().toLowerCase().contains(query) ||
+            (row['manufacturer_barcodes'] ?? '').toString().toLowerCase().contains(query)
+          ).toList();
+          return AlertDialog(
+            title: const Text('မူရင်း Barcode ကို ဆေးအမည်နှင့် ချိတ်ရန်'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Scan ဖတ်ထားသော Barcode'),
+                  SelectableText(scanned.trim(), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: medicineSearchController,
+                    autofocus: true,
+                    onChanged: (value) => refreshDialog(() => medicineQuery = value),
+                    decoration: InputDecoration(
+                      labelText: 'ဆေးအမည် ရှာရန်',
+                      hintText: 'ဆေးနာမည် သို့မဟုတ် Barcode ရိုက်ရှာပါ',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: medicineQuery.isEmpty ? null : IconButton(
+                        tooltip: 'ရှင်းရန်',
+                        onPressed: () {
+                          medicineSearchController.clear();
+                          refreshDialog(() => medicineQuery = '');
+                        },
+                        icon: const Icon(Icons.clear),
+                      ),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('တွေ့ရှိသောဆေး ${filteredRows.length} မျိုး'),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    height: 280,
+                    child: filteredRows.isEmpty
+                      ? const Center(child: Text('ရှာတွေ့သောဆေးမရှိပါ'))
+                      : ListView.builder(
+                          itemCount: filteredRows.length,
+                          itemBuilder: (context, index) {
+                            final row = filteredRows[index];
+                            final id = (row['id'] as num).toInt();
+                            final selected = selectedId == id;
+                            return ListTile(
+                              dense: true,
+                              selected: selected,
+                              leading: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                              title: Text(row['name'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis),
+                              subtitle: Text('လက်ကျန် ${row['qty']}'),
+                              onTap: () => refreshDialog(() => selectedId = id),
+                            );
+                          },
+                        ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('မလုပ်တော့ပါ')),
+              FilledButton(
+                onPressed: selectedId == null ? null : () => Navigator.pop(dialogContext, selectedId),
+                child: const Text('ဆေးနှင့်ချိတ်ပြီး Save'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('မလုပ်တော့ပါ')),
-            FilledButton(
-              onPressed: selectedId == null ? null : () => Navigator.pop(dialogContext, selectedId),
-              child: const Text('ဆေးနှင့်ချိတ်ပြီး Save'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
+    medicineSearchController.dispose();
     if (chosen == null || !mounted) return;
     try {
       await DatabaseHelper.instance.linkManufacturerBarcode(productId: chosen, barcode: scanned);
