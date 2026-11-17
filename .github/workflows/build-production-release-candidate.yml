@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - fix/production-fresh-start-local-reset
+  pull_request:
+    branches:
+      - staging/stock-cleanup-supplier-audit
   workflow_dispatch:
 
 permissions:
