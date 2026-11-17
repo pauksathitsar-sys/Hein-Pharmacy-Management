@@ -49,12 +49,12 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         barrierDismissible: false,
         builder: (dialogContext) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
-            title: Text(createAccount ? 'Staging အကောင့်အသစ်ဖွင့်ရန်' : 'Cloud အကောင့် Login'),
+            title: Text(createAccount ? 'Cloud အကောင့်အသစ်ဖွင့်ရန်' : 'Cloud အကောင့် Login'),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Staging Project သည် Production အကောင့်နှင့် သီးခြားဖြစ်သည်။ ဤလုပ်ဆောင်မှုများကြောင့် ဖုန်းထဲရှိ Local Data များ မဖျက်ပါ။'),
+                  const Text('Production Cloud အကောင့်ကို အသုံးပြုပါမည်။ ဤလုပ်ဆောင်မှုများကြောင့် ဖုန်းထဲရှိ Local Data များ မဖျက်ပါ။'),
                   const SizedBox(height: 12),
                   SegmentedButton<bool>(
                     segments: const [
@@ -162,7 +162,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(credentials[2] == 'signup'
-            ? 'Staging အကောင့်နှင့် ဆေးဆိုင်ဖန်တီးမှု အောင်မြင်ပါသည်'
+            ? 'Cloud အကောင့်နှင့် ဆေးဆိုင်ဖန်တီးမှု အောင်မြင်ပါသည်'
             : 'Cloud အကောင့် Login အောင်မြင်ပါသည်')),
       );
     } on AuthException catch (e) {
@@ -386,7 +386,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     if (Supabase.instance.client.auth.currentUser == null ||
         status['reachable'] != true) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Staging Cloud Login နှင့် Device ချိတ်ဆက်မှု လိုအပ်ပါသည်')),
+        const SnackBar(content: Text('Production Cloud Login နှင့် Device ချိတ်ဆက်မှု လိုအပ်ပါသည်')),
       );
       return;
     }
@@ -401,7 +401,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Staging Catalogue ကို ပထမအကြိမ် Upload လုပ်မည်'),
+        title: const Text('Cloud Catalogue ကို ပထမအကြိမ် Upload လုပ်မည်'),
         content: Text(
           'Cloud သို့ အောက်ပါ Local Catalogue Snapshot ကို တစ်ကြိမ်သာ တင်ပါမည်။\n\n'
           'Supplier: $supplierCount\n'
@@ -412,7 +412,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'အရောင်း/အဝယ်/Expense မှတ်တမ်းများကို ဤလုပ်ဆောင်ချက်က မတင်ပါ။ '
           'တင်ပြီးနောက် Batch လက်ကျန်ကို ထပ်မံ Snapshot အဖြစ် အစားမထိုးနိုင်ပါ။ '
           'Local ဆေးစာရင်း၊ Supplier၊ Stock နှင့် မှတ်တမ်းများကို မဖျက်/မပြောင်းပါ။ '
-          'Staging Cloud Catalogue လုံးဝအလွတ်ဖြစ်မှသာ Server က လက်ခံပါမည်။',
+          'Production Cloud Catalogue လုံးဝအလွတ်ဖြစ်မှသာ Server က လက်ခံပါမည်။',
         ),
         actions: [
           TextButton(
@@ -916,7 +916,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                 icon: catalogueUploading
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.cloud_upload),
-                label: Text(catalogueUploading ? 'Catalogue Upload လုပ်နေသည်...' : 'Catalogue ကို Staging သို့ Upload လုပ်ရန်'),
+                label: Text(catalogueUploading ? 'Catalogue Upload လုပ်နေသည်...' : 'Catalogue ကို Cloud သို့ Upload လုပ်ရန်'),
               ),
           ],
         ))),
