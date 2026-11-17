@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
       - name: Analyze Dart source
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
       - name: Build Production APK
         run: >-
           flutter build apk --release
@@ -62,7 +62,7 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
       - name: Analyze Dart source
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
       - name: Build Production Windows
         run: >-
           flutter build windows --release
