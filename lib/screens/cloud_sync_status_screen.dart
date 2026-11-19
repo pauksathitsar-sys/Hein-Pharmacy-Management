@@ -382,8 +382,95 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
+
   bool _isValidIsoExpiryDate(String value) {
-    final match = RegExp(r'^(\\d{4})-(\\d{2})-(\\d{2})
+    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(value.trim());
+    if (match == null) return false;
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final day = int.parse(match.group(3)!);
+    final parsed = DateTime(year, month, day);
+    return parsed.year == year && parsed.month == month && parsed.day == day;
+  }
+
+  /// Let the user correct malformed batch expiry dates before the atomic seed.
+  /// Corrections are saved locally immediately; no stock quantities are changed.
+  Future<bool> _repairInvalidBatchExpiryDates(Database db) async {
+    final rows = await db.rawQuery('''
+      SELECT b.id, b.expiry_date, b.supplier, p.name AS product_name
+      FROM batches b
+      JOIN products p ON p.id = b.product_id
+      WHERE b.expiry_date IS NOT NULL
+        AND TRIM(CAST(b.expiry_date AS TEXT)) <> ''
+      ORDER BY p.name COLLATE NOCASE, b.id
+    ''');
+    final invalidRows = rows.where((row) =>
+      !_isValidIsoExpiryDate((row['expiry_date'] ?? '').toString())).toList();
+    if (invalidRows.isEmpty) return true;
+
+    for (final row in invalidRows) {
+      if (!mounted) return false;
+      final medicine = (row['product_name'] ?? 'မသိရသောဆေး').toString();
+      final supplier = (row['supplier'] ?? '').toString();
+      final oldDate = (row['expiry_date'] ?? '').toString();
+      final shouldChoose = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('သက်တမ်းကုန်ရက် ပြင်ဆင်ရန်'),
+          content: Text(
+            'ရက်စွဲမမှန်သော Stock Batch တစ်ခု တွေ့ရှိပါသည်။\n\n'
+            'ဆေးအမည်: ' + medicine + '\n'
+            'Supplier: ' + (supplier.isEmpty ? 'မဖော်ပြထား' : supplier) + '\n'
+            'လက်ရှိရက်စွဲ: ' + oldDate + '\n\n'
+            'မှန်ကန်သော သက်တမ်းကုန်ရက်ကို ရွေးချယ်ပါ။ မူရင်းရက်စွဲကို အလိုအလျောက် မပြောင်းပါ။',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Upload ရပ်မည်'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('ရက်စွဲရွေးမည်'),
+            ),
+          ],
+        ),
+      );
+      if (shouldChoose != true || !mounted) return false;
+
+      final picked = await showDatePicker(
+        context: context,
+        initialDate: DateTime.now(),
+        firstDate: DateTime(1900),
+        lastDate: DateTime(2100),
+        helpText: medicine + ' — သက်တမ်းကုန်ရက်',
+        cancelText: 'မလုပ်တော့ပါ',
+        confirmText: 'သိမ်းမည်',
+      );
+      if (picked == null) return false;
+      final corrected = picked.year.toString().padLeft(4, '0') + '-' +
+          picked.month.toString().padLeft(2, '0') + '-' +
+          picked.day.toString().padLeft(2, '0');
+      await db.update(
+        'batches',
+        {'expiry_date': corrected},
+        where: 'id = ?',
+        whereArgs: [row['id']],
+      );
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('ရက်စွဲမှားနေသော Batch ' +
+          invalidRows.length.toString() +
+          ' ခုကို Local Database ထဲတွင် ပြင်ဆင်သိမ်းဆည်းပြီးပါပြီ။')),
+      );
+    }
+    return true;
+  }
+
+  Future<void> _seedCatalogueNow() async {
     if (catalogueUploading || fullSyncing || syncing || pulling || loading) return;
     if (Supabase.instance.client.auth.currentUser == null ||
         status['reachable'] != true) {
@@ -436,10 +523,13 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       final result = await AndroidCatalogueSeedService.instance.uploadInitialCatalogue();
       if (!mounted) return;
       final unresolved = (result['unresolved_supplier_names'] as num?)?.toInt() ?? 0;
-      final message = 'Catalogue Upload အောင်မြင်ပါသည် • '
-          'Supplier ${result['suppliers']} • ဆေး ${result['products']} • '
-          'Barcode ${result['barcodes']} • Batch ${result['batches']}'
-          '${unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch $unresolved ခု (အမည် Snapshot သိမ်းထားသည်)' : ''}';
+      final message = 'Catalogue Upload အောင်မြင်ပါသည် • Supplier ' +
+          (result['suppliers'] ?? '') .toString() + ' • ဆေး ' +
+          (result['products'] ?? '').toString() + ' • Barcode ' +
+          (result['barcodes'] ?? '').toString() + ' • Batch ' +
+          (result['batches'] ?? '').toString() +
+          (unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch ' +
+            unresolved.toString() + ' ခု (အမည် Snapshot သိမ်းထားသည်)' : '');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message), duration: const Duration(seconds: 12)),
       );
