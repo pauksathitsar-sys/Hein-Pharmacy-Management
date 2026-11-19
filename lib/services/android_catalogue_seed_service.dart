@@ -295,7 +295,7 @@ class AndroidCatalogueSeedService {
         }
       }
 
-      final operationId = state['catalogue_seed_operation_uuid'] ?? '';
+      var operationId = state['catalogue_seed_operation_uuid'] ?? '';
       if (operationId.isEmpty) {
         operationId = const Uuid().v4();
         await db.insert('sync_state', {
