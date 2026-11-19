@@ -173,7 +173,7 @@ class AndroidCloudPullService {
 
   /// Pulls manufacturer/internal barcode mappings after products are available.
   /// Local pending edits are preserved and surfaced as explicit conflicts.
-  Future<Map<String, dynamic>> pullProductBarcodes({int pageSize = 200}) async {
+  Future<Map<String, dynamic>> pullProductBarcodes({int pageSize = 200, bool allowLegacyRelink = false}) async {
     final client = Supabase.instance.client;
     final user = client.auth.currentUser;
     if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
@@ -240,7 +240,7 @@ class AndroidCloudPullService {
             // Re-link only an exact same-product/same-kind row with no pending
             // outbox operation. Never merge another product's barcode or a
             // locally queued edit.
-            final sameMapping = local == null &&
+            final sameMapping = allowLegacyRelink && local == null &&
                 (duplicate['product_id'] as num?)?.toInt() == productId &&
                 (duplicate['barcode'] ?? '').toString().trim() == barcode &&
                 (duplicate['kind'] ?? 'manufacturer').toString() ==
@@ -316,7 +316,7 @@ class AndroidCloudPullService {
   /// Pull all currently supported Cloud -> Local datasets in dependency order.
   /// Catalogue is restored first so batch and ledger foreign keys can resolve.
   /// Each pull remains idempotent and applies its own conflict safeguards.
-  Future<Map<String, dynamic>> pullAllAvailableData() async {
+  Future<Map<String, dynamic>> pullAllAvailableData({bool allowLegacyBarcodeRelink = false}) async {
     final results = <String, Map<String, dynamic>>{};
     final errors = <String, String>{};
     Future<void> run(String key, Future<Map<String, dynamic>> Function() action) async {
@@ -331,7 +331,7 @@ class AndroidCloudPullService {
     if (results['catalogue']?['status'] == 'busy') {
       return {'status': 'busy', 'results': results, 'errors': errors};
     }
-    await run('barcodes', () => pullProductBarcodes());
+    await run('barcodes', () => pullProductBarcodes(allowLegacyRelink: allowLegacyBarcodeRelink));
     await run('batches', () => pullStockBatches());
     await run('sales', () => pullSales());
     await run('purchases', () => pullPurchases());
