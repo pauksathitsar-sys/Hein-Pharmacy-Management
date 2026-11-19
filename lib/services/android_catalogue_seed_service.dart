@@ -366,8 +366,13 @@ class AndroidCatalogueSeedService {
             await txn.update(
               table,
               {'sync_status': 'synced'},
-              where: 'cloud_uuid = ? AND sync_version = ?',
-              whereArgs: [row['cloud_uuid'], row['sync_version'] ?? 1],
+              where: 'cloud_uuid = ? AND sync_version = ? AND NOT EXISTS ('
+                  'SELECT 1 FROM sync_outbox WHERE entity_uuid = ? AND entity_type = ? '
+                  'AND id > ? AND status IN (\'pending\',\'failed\',\'conflict\',\'in_progress\'))',
+              whereArgs: [
+                row['cloud_uuid'], row['sync_version'] ?? 1,
+                row['cloud_uuid'], table, snapshotOutboxMaxId,
+              ],
             );
           }
         }
