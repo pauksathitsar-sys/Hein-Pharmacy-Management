@@ -92,8 +92,8 @@ class CloudSyncCoordinator {
       final stateRows = await db.query(
         'sync_state',
         columns: ['key', 'value'],
-        where: 'key IN (?, ?)',
-        whereArgs: ['pharmacy_id', 'catalogue_seed_completed_at'],
+        where: 'key IN (?, ?, ?)',
+        whereArgs: ['pharmacy_id', 'catalogue_seed_completed_at', 'catalogue_seed_operation_uuid'],
       );
       final state = <String, String>{
         for (final row in stateRows)
@@ -105,6 +105,13 @@ class CloudSyncCoordinator {
       if ((state['catalogue_seed_completed_at'] ?? '').isEmpty &&
           localBatches > 0) {
         final pharmacyId = state['pharmacy_id'] ?? '';
+        final seedOperationId = state['catalogue_seed_operation_uuid'] ?? '';
+        if (seedOperationId.isNotEmpty) {
+          throw StateError(
+            'Catalogue Cloud Upload လုပ်ငန်းစဉ် မပြီးသေးပါ။ '
+            'ပြီးဆုံးကြောင်း အတည်ပြုပြီးမှ ပုံမှန် Sync လုပ်နိုင်ပါမည်။',
+          );
+        }
         if (pharmacyId.isNotEmpty) {
           final cloudBatches = await client.from('batches').select('id')
               .eq('pharmacy_id', pharmacyId).limit(1);
