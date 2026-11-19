@@ -194,7 +194,7 @@ class AndroidCloudPullService {
         .eq('user_id', user.id).maybeSingle();
     if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
 
-    var received = 0, inserted = 0, updated = 0, conflicts = 0;
+    var received = 0, inserted = 0, updated = 0, relinked = 0, conflicts = 0;
     var offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('product_barcodes')
@@ -235,8 +235,38 @@ class AndroidCloudPullService {
             return;
           }
           if (duplicate != null && duplicate['cloud_uuid'] != cloudId) {
+            // Older Local databases may have generated a temporary cloud_uuid
+            // for a barcode row before that same barcode was uploaded elsewhere.
+            // Re-link only an exact same-product/same-kind row with no pending
+            // outbox operation. Never merge another product's barcode or a
+            // locally queued edit.
+            final sameMapping = local == null &&
+                (duplicate['product_id'] as num?)?.toInt() == productId &&
+                (duplicate['barcode'] ?? '').toString().trim() == barcode &&
+                (duplicate['kind'] ?? 'manufacturer').toString() ==
+                    (remote['kind'] ?? 'manufacturer').toString();
+            final oldUuid = (duplicate['cloud_uuid'] ?? '').toString();
+            final pending = sameMapping && oldUuid.isNotEmpty
+                ? await txn.query(
+                    'sync_outbox',
+                    columns: ['id'],
+                    where: 'entity_uuid = ? AND status IN (?, ?, ?)',
+                    whereArgs: [oldUuid, 'pending', 'failed', 'in_progress'],
+                    limit: 1,
+                  )
+                : const <Map<String, Object?>>[];
+            if (sameMapping && pending.isEmpty) {
+              await txn.update('product_barcodes', {
+                'cloud_uuid': cloudId,
+                'sync_status': 'synced',
+                'sync_updated_at': remote['created_at']?.toString(),
+                'created_at': remote['created_at']?.toString(),
+              }, where: 'id = ?', whereArgs: [duplicate['id']]);
+              relinked++;
+              return;
+            }
             await _recordConflict(txn, 'product_barcodes', cloudId,
-                duplicate, remote, 'ဒီ Barcode ကို Local မှာ အခြားမှတ်တမ်းနှင့် ချိတ်ထားသည်');
+                duplicate, remote, 'ဒီ Barcode ကို Local မှာ အခြားမှတ်တမ်းနှင့် ချိတ်ထားသည် သို့မဟုတ် Local Sync မပြီးသေးပါ');
             conflicts++;
             return;
           }
@@ -278,6 +308,7 @@ class AndroidCloudPullService {
       'received': received,
       'inserted': inserted,
       'updated': updated,
+      'relinked': relinked,
       'conflicts': conflicts,
     };
   }
