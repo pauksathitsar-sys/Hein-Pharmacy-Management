@@ -100,7 +100,7 @@ class AndroidCatalogueSeedService {
       ''');
       final batchRows = await db.rawQuery('''
         SELECT b.id, b.cloud_uuid, b.product_id, p.cloud_uuid AS product_uuid,
-               b.buying_cost, b.selling_price, b.qty, b.expiry_date,
+               p.name AS product_name, b.buying_cost, b.selling_price, b.qty, b.expiry_date,
                b.supplier, b.source_key, b.created_at, b.sync_updated_at,
                b.sync_version, b.deleted_at, s.cloud_uuid AS supplier_uuid
         FROM batches b
@@ -227,9 +227,16 @@ class AndroidCatalogueSeedService {
         final rawSupplierId = _clean(row['supplier_uuid']);
         final supplierId = rawSupplierId.isEmpty ? null : rawSupplierId;
         final qty = (row['qty'] as num?)?.toDouble();
+        final sellingPrice = (row['selling_price'] as num?)?.toDouble();
         if (id.isEmpty || !productIds.contains(productId) ||
-            !batchIds.add(id) || qty == null || qty < 0) {
+            !batchIds.add(id) || qty == null || !qty.isFinite || qty < 0) {
           throw StateError('Batch UUID/Product ချိတ်ဆက်မှု သို့မဟုတ် လက်ကျန် Qty မမှန်ပါ (Local Batch ID: ${row['id']})');
+        }
+        if (sellingPrice == null || !sellingPrice.isFinite || sellingPrice < 0) {
+          throw StateError(
+            'ရောင်းဈေး မမှန်သော Stock Batch ရှိနေသည်: ${row['product_name']}။ '
+            'Local Batch ID: ${row['id']}။ ရောင်းဈေးကို Local မှာ စစ်ပြင်ပြီးမှ Upload လုပ်ပါ။',
+          );
         }
         if (supplierName.isNotEmpty && supplierId == null) {
           unresolvedSupplierNames++;
