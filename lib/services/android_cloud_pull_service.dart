@@ -250,8 +250,8 @@ class AndroidCloudPullService {
                 ? await txn.query(
                     'sync_outbox',
                     columns: ['id'],
-                    where: 'entity_uuid = ? AND status IN (?, ?, ?)',
-                    whereArgs: [oldUuid, 'pending', 'failed', 'in_progress'],
+                    where: 'entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                    whereArgs: [oldUuid, 'pending', 'failed', 'in_progress', 'conflict'],
                     limit: 1,
                   )
                 : const <Map<String, Object?>>[];
