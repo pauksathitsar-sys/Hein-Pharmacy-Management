@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
@@ -24,6 +26,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   bool catalogueUploading = false;
+  bool replacingLocalData = false;
   bool compatibilityLoading = false;
   Map<String, dynamic> compatibilityReport = {};
   String? compatibilityError;
@@ -328,6 +331,170 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   }
 
 
+
+
+  /// Windows-only clean restore: backs up local data, clears operational rows,
+  /// then restores the complete Cloud snapshot. Device/login identity is kept.
+  Future<void> _replaceWindowsLocalDataWithCloud() async {
+    if (!Platform.isWindows || replacingLocalData || fullSyncing || syncing ||
+        pulling || catalogueUploading || loading) return;
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null || status['reachable'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cloud Login နှင့် ဆက်သွယ်မှု အောင်မြင်ရန် လိုအပ်ပါသည်')),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Windows Local Data ကို Cloud ဖြင့် အစားထိုးမည်'),
+        content: const Text(
+          'ဤလုပ်ဆောင်ချက်သည် Windows ကွန်ပျူတာရှိ Local ဆေးစာရင်း၊ Supplier၊ '
+          'Stock Batch၊ အရောင်း/အဝယ်၊ အသုံးစရိတ်နှင့် Stock မှတ်တမ်းများကို Cloud Data ဖြင့် အစားထိုးပါမည်။\n\n'
+          'မစတင်မီ Local Database Backup ကို အလိုအလျောက် သိမ်းပါမည်။ '
+          'Cloud မှ Data အပြည့်အစုံ ပြန်မရပါက Backup မှ မူလ Local Data ကို ပြန်ထားပါမည်။\n\n'
+          'Cloud Login၊ Pharmacy ID၊ Device ID၊ Local User နှင့် Sync ဆက်တင်များကို မဖျက်ပါ။ '
+          'Cloud Server ထဲရှိ Data ကိုလည်း မပြင်/မဖျက်ပါ။\n\n'
+          'ဆက်လုပ်မည်မှာ သေချာပါသလား။',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('မလုပ်တော့ပါ'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Backup လုပ်ပြီး အစားထိုးမည်'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => replacingLocalData = true);
+    String? backupPath;
+    var localCleared = false;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final stateRows = await db.query(
+        'sync_state',
+        columns: ['key', 'value'],
+        where: 'key IN (?, ?)',
+        whereArgs: ['pharmacy_id', 'device_uuid'],
+      );
+      final state = <String, String>{
+        for (final row in stateRows)
+          row['key'].toString(): (row['value'] ?? '').toString(),
+      };
+      final pharmacyId = state['pharmacy_id'] ?? '';
+      final deviceId = state['device_uuid'] ?? '';
+      if (pharmacyId.isEmpty || deviceId.isEmpty) {
+        throw StateError('Pharmacy ID / Device ID မပြည့်စုံပါ');
+      }
+      final client = Supabase.instance.client;
+      final device = await client.from('devices').select('id')
+          .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+          .eq('user_id', user.id).maybeSingle();
+      if (device == null) {
+        throw StateError('ဒီ Windows Device ၏ Cloud မှတ်ပုံတင်မှု မတွေ့ပါ');
+      }
+
+      // Do not destroy the local copy unless Cloud has the essential catalogue
+      // and stock baseline available to restore.
+      final cloudProducts = await client.from('products').select('id')
+          .eq('pharmacy_id', pharmacyId).limit(1);
+      final cloudBatches = await client.from('batches').select('id')
+          .eq('pharmacy_id', pharmacyId).limit(1);
+      if (cloudProducts.isEmpty || cloudBatches.isEmpty) {
+        throw StateError(
+          'Cloud ထဲတွင် ဆေးစာရင်း သို့မဟုတ် Stock Batch မရှိသေးပါ။ '
+          'Local Data ကို မဖျက်ထားပါ။ Cloud Catalogue ကို အရင်စစ်ဆေးပါ။',
+        );
+      }
+
+      final backup = await DatabaseHelper.instance.createBackup();
+      backupPath = backup.path;
+      await db.transaction((txn) async {
+        // Child rows first to respect SQLite foreign-key constraints.
+        for (final table in [
+          'sale_items',
+          'purchase_items',
+          'stock_movements',
+          'stock_adjustments',
+          'batches',
+          'sales',
+          'purchase_headers',
+          'expenses',
+          'product_barcodes',
+          'suppliers',
+          'products',
+          'sync_outbox',
+          'sync_conflicts',
+        ]) {
+          await txn.delete(table);
+        }
+        // Keep users, sync_state, pharmacy identity and device identity.
+      }, exclusive: true);
+      localCleared = true;
+
+      final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
+      final pullErrors = Map<String, dynamic>.from(pull['errors'] as Map? ?? {});
+      final pullResults = Map<String, dynamic>.from(pull['results'] as Map? ?? {});
+      final pullConflicts = pullResults.values.fold<int>(0, (total, value) {
+        final row = value is Map ? value : const <String, dynamic>{};
+        return total + ((row['conflicts'] as num?)?.toInt() ?? 0);
+      });
+      if (pull['status'] != 'completed' || pullErrors.isNotEmpty ||
+          pullConflicts > 0) {
+        throw StateError(
+          'Cloud မှ Data အပြည့်အစုံ ပြန်မရပါ။ Error ${pullErrors.length} မျိုး၊ '
+          'Conflict $pullConflicts ခု ရှိပါသည်။ Backup မှ မူလ Local Data ကို ပြန်ထားပါမည်။',
+        );
+      }
+
+      final verification = await CloudDataCompatibilityService.instance.check();
+      if (verification['ready'] != true) {
+        throw StateError(
+          'Cloud ပြန်ယူပြီးနောက် Local/Cloud စာရင်း အပြည့်အဝ မကိုက်ညီသေးပါ။ '
+          'Backup မှ မူလ Local Data ကို ပြန်ထားပါမည်။',
+        );
+      }
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Windows Local Data ကို Cloud ဖြင့် အစားထိုးပြီးပါပြီ။ Backup: $backupPath'),
+          duration: const Duration(seconds: 12),
+        ),
+      );
+      await _load();
+    } catch (e) {
+      var recoveryMessage = '';
+      if (localCleared && backupPath != null) {
+        try {
+          await DatabaseHelper.instance.restoreBackup(File(backupPath));
+          recoveryMessage = ' မူလ Local Data ကို Backup မှ ပြန်ထားပြီးပါပြီ။';
+        } catch (restoreError) {
+          recoveryMessage = ' အလိုအလျောက်ပြန်ထားမရပါ။ Backup ဖိုင်ကို မဖျက်ပါနှင့်: $backupPath • Restore အမှား: $restoreError';
+        }
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cloud ဖြင့် အစားထိုးခြင်း မအောင်မြင်ပါ: $e.$recoveryMessage'),
+            duration: const Duration(seconds: 14),
+          ),
+        );
+        await _load();
+      }
+    } finally {
+      if (mounted) setState(() => replacingLocalData = false);
+    }
+  }
 
   /// Runs supported Local -> Cloud dispatch first, then Cloud -> Local pull.
   /// Unsupported outbox entities remain queued; this is not a destructive reset.
@@ -953,6 +1120,56 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             ),
           ],
         ))),
+
+        if (Platform.isWindows)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Windows Local Data ကို Cloud ဖြင့် အစားထိုးရန်',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Windows ကွန်ပျူတာတွင် ရှိနေသော Local စာရင်းဟောင်းများကို Backup သိမ်းပြီး '
+                    'Cloud ထဲရှိ လက်ရှိဆေးစာရင်း၊ Stock နှင့် လုပ်ငန်းမှတ်တမ်းများဖြင့် အစားထိုးပါမည်။ '
+                    'Android App တွင် ဤခလုတ်ကို မပြသပါ။',
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange),
+                    onPressed: replacingLocalData || loading || fullSyncing ||
+                            syncing || pulling || catalogueUploading ||
+                            status['reachable'] != true
+                        ? null
+                        : _replaceWindowsLocalDataWithCloud,
+                    icon: replacingLocalData
+                        ? const SizedBox(
+                            width: 18, height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.cloud_download_outlined),
+                    label: Text(
+                      replacingLocalData
+                          ? 'Backup သိမ်းပြီး Cloud Data ပြန်ယူနေသည်...'
+                          : 'Cloud Data ဖြင့် Local Data အစားထိုးရန်',
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'လုပ်ဆောင်မီ အတည်ပြုချက်တောင်းမည်။ Cloud Data ပြန်ယူမှု မအောင်မြင်ပါက Local Backup ကို ပြန်ထားမည်။',
+                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                  ),
+                ],
+              ),
+            ),
+          ),
         const SizedBox(height: 12),
 
         const Text('Sync Queue', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
