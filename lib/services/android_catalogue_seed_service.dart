@@ -217,6 +217,23 @@ class AndroidCatalogueSeedService {
         });
       }
 
+      final cloudBarcodeRows = await client.from('product_barcodes')
+          .select('id,barcode,product_id').eq('pharmacy_id', pharmacyId);
+      final cloudBarcodesByValue = <String, Map<String, dynamic>>{
+        for (final row in cloudBarcodeRows)
+          _key(_clean(row['barcode'])): Map<String, dynamic>.from(row),
+      };
+      for (final row in barcodes) {
+        final existing = cloudBarcodesByValue[_key(_clean(row['barcode']))];
+        if (existing != null &&
+            (existing['id'] != row['id'] || existing['product_id'] != row['product_id'])) {
+          throw StateError(
+            'Barcode ကို Cloud ရှိ အခြားဆေးနှင့် ချိတ်ထားပြီးဖြစ်သည်: ${row['barcode']}။ '
+            'Barcode ချိတ်ဆက်မှုကို အရင်စစ်ဆေးပါ။',
+          );
+        }
+      }
+
       final batches = <Map<String, dynamic>>[];
       final batchIds = <String>{};
       var unresolvedSupplierNames = 0;
@@ -260,7 +277,25 @@ class AndroidCatalogueSeedService {
         });
       }
 
-      var operationId = state['catalogue_seed_operation_uuid'] ?? '';
+      final cloudBatchRows = await client.from('batches')
+          .select('id,source_key').eq('pharmacy_id', pharmacyId);
+      final cloudBatchSourceKeys = <String, String>{
+        for (final row in cloudBatchRows)
+          if (_clean(row['source_key']).isNotEmpty)
+            _clean(row['source_key']): _clean(row['id']),
+      };
+      for (final row in batches) {
+        final sourceKey = _clean(row['source_key']);
+        final cloudId = cloudBatchSourceKeys[sourceKey];
+        if (sourceKey.isNotEmpty && cloudId != null && cloudId != row['id']) {
+          throw StateError(
+            'Stock Batch Source Key ကို Cloud ရှိ အခြား Batch က အသုံးပြုပြီးဖြစ်သည်: $sourceKey။ '
+            'Batch များကို မထပ်တင်စေရန် အရင်စစ်ဆေးပါ။',
+          );
+        }
+      }
+
+      final operationId = state['catalogue_seed_operation_uuid'] ?? '';
       if (operationId.isEmpty) {
         operationId = const Uuid().v4();
         await db.insert('sync_state', {
