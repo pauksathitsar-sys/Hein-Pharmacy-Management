@@ -517,6 +517,17 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'batches') {
+          // Batch outbox entries are price-change events, not initial stock
+          // snapshots. Do not dispatch them until the atomic catalogue seed
+          // has established every Cloud batch and its baseline quantity.
+          final seedState = await db.query('sync_state',
+              columns: ['value'], where: 'key = ?',
+              whereArgs: ['catalogue_seed_completed_at'], limit: 1);
+          if (seedState.isEmpty ||
+              (seedState.first['value'] ?? '').toString().isEmpty) {
+            deferred++;
+            continue;
+          }
           await db.update('sync_outbox', {'status': 'in_progress'},
               where: 'id = ?', whereArgs: [outboxId]);
           try {
@@ -608,8 +619,7 @@ class AndroidOutboxSyncService {
                 'created_at': row['created_at'],
               if ((row['sync_updated_at'] ?? row['created_at'] ?? '').toString().trim().isNotEmpty)
                 'updated_at': row['sync_updated_at'] ?? row['created_at'],
-              'deleted_at': row['deleted_at'],
-              'version': row['sync_version'] ?? 1,
+              // Production suppliers schema has no deleted_at or version columns.
             });
           } else if (table == 'products') {
             final name = (row['name'] ?? '').toString().trim();
