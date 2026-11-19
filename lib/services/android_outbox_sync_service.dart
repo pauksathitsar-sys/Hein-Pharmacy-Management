@@ -604,8 +604,10 @@ class AndroidOutboxSyncService {
               'phone': row['phone'],
               'address': row['address'],
               'note': row['note'],
-              'created_at': row['created_at'],
-              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              if ((row['created_at'] ?? '').toString().trim().isNotEmpty)
+                'created_at': row['created_at'],
+              if ((row['sync_updated_at'] ?? row['created_at'] ?? '').toString().trim().isNotEmpty)
+                'updated_at': row['sync_updated_at'] ?? row['created_at'],
               'deleted_at': row['deleted_at'],
               'version': row['sync_version'] ?? 1,
             });
@@ -620,8 +622,10 @@ class AndroidOutboxSyncService {
               'name_key': nameKey,
               'barcode': row['barcode'],
               'min_stock': row['min_stock'] ?? 0,
-              'created_at': row['created_at'],
-              'updated_at': row['sync_updated_at'] ?? row['created_at'],
+              if ((row['created_at'] ?? '').toString().trim().isNotEmpty)
+                'created_at': row['created_at'],
+              if ((row['sync_updated_at'] ?? row['created_at'] ?? '').toString().trim().isNotEmpty)
+                'updated_at': row['sync_updated_at'] ?? row['created_at'],
               'deleted_at': row['deleted_at'],
               'version': row['sync_version'] ?? 1,
             });
