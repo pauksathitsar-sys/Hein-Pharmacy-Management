@@ -230,13 +230,51 @@ class AndroidCatalogueSeedService {
       if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }
+      if (result['status'] == 'accepted') {
+        final uploadedSuppliers = (result['suppliers'] as num?)?.toInt() ?? -1;
+        final uploadedProducts = (result['products'] as num?)?.toInt() ?? -1;
+        final uploadedBatches = (result['batches'] as num?)?.toInt() ?? -1;
+        final uploadedBarcodes = (result['barcodes'] as num?)?.toInt() ?? -1;
+        if (uploadedSuppliers != suppliers.length ||
+            uploadedProducts != products.length ||
+            uploadedBatches != batches.length ||
+            uploadedBarcodes != barcodes.length) {
+          throw StateError(
+            'Cloud Catalogue အရေအတွက် မပြည့်စုံပါ။ '
+            'Supplier ' + uploadedSuppliers.toString() + '/' + suppliers.length.toString() + ', '
+            'Product ' + uploadedProducts.toString() + '/' + products.length.toString() + ', '
+            'Barcode ' + uploadedBarcodes.toString() + '/' + barcodes.length.toString() + ', '
+            'Batch ' + uploadedBatches.toString() + '/' + batches.length.toString() + '. '
+            'Local Queue ကို မဖြေရှင်းသေးပါ။',
+          );
+        }
+      }
 
       final completedAt = DateTime.now().toUtc().toIso8601String();
-      await db.insert('sync_state', {
-        'key': 'catalogue_seed_completed_at',
-        'value': completedAt,
-        'updated_at': completedAt,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.transaction((txn) async {
+        await txn.insert('sync_state', {
+          'key': 'catalogue_seed_completed_at',
+          'value': completedAt,
+          'updated_at': completedAt,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+        // The accepted atomic snapshot contains the current catalogue and
+        // baseline stock. Mark only those snapshot rows as uploaded; retain
+        // conflict history but resolve batch events covered by this snapshot.
+        await txn.rawUpdate(
+          "UPDATE sync_outbox SET status='synced', last_error=NULL "
+          "WHERE entity_type IN ('suppliers','products','product_barcodes','batches') "
+          "AND operation='upsert' AND status IN ('pending','failed','conflict')",
+        );
+        for (final table in ['suppliers', 'products', 'product_barcodes', 'batches']) {
+          await txn.update(table, {'sync_status': 'synced'});
+        }
+        await txn.rawUpdate(
+          "UPDATE sync_conflicts SET resolved_at=? "
+          "WHERE entity_type='batches' AND resolved_at IS NULL",
+          [completedAt],
+        );
+      });
 
       return {
         ...result,
