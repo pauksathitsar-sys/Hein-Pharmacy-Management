@@ -19,7 +19,6 @@ class CloudSetupGate extends StatefulWidget {
 
 class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObserver {
   bool loading = true;
-  bool needsFreshStart = false;
   String? error;
   String? pharmacyName;
   bool _autoSyncRunning = false;
@@ -88,22 +87,13 @@ class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObse
   Future<void> _checkAccount() async {
     try {
       final db = await DatabaseHelper.instance.database;
-      final resetRows = await db.query(
+      // Neutralize the legacy destructive-reset flag without touching business data.
+      await db.update(
         'sync_state',
-        columns: ['value'],
-        where: 'key = ?',
-        whereArgs: ['fresh_start_required'],
-        limit: 1,
+        {'value': 'false', 'updated_at': DateTime.now().toUtc().toIso8601String()},
+        where: 'key = ? AND value = ?',
+        whereArgs: ['fresh_start_required', 'true'],
       );
-      if (resetRows.isNotEmpty &&
-          (resetRows.first['value'] ?? '').toString() == 'true') {
-        if (mounted) setState(() {
-          needsFreshStart = true;
-          loading = false;
-        });
-        return;
-      }
-      if (mounted && needsFreshStart) setState(() => needsFreshStart = false);
       // Read the last successfully authenticated pharmacy identity locally
       // before making any network request. This lets an already-registered
       // device open its local database while offline.
@@ -308,14 +298,6 @@ class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    if (needsFreshStart) {
-      return _FreshStartResetScreen(
-        onCompleted: () async {
-          if (mounted) setState(() => needsFreshStart = false);
-          await _checkAccount();
-        },
-      );
-    }
     if (loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (pharmacyName != null) return const PharmacyHome();
     return _AccountScreen(
@@ -462,119 +444,3 @@ class _AccountScreenState extends State<_AccountScreen> {
   }
 }
 
-
-class _FreshStartResetScreen extends StatefulWidget {
-  const _FreshStartResetScreen({required this.onCompleted});
-  final Future<void> Function() onCompleted;
-
-  @override
-  State<_FreshStartResetScreen> createState() => _FreshStartResetScreenState();
-}
-
-class _FreshStartResetScreenState extends State<_FreshStartResetScreen> {
-  bool busy = false;
-  String? error;
-
-  Future<void> _clearOldLocalData() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Local Data အဟောင်းများ ရှင်းလင်းမည်'),
-        content: const Text(
-          'ဒီစက်ထဲရှိ ဆေးစာရင်း၊ Stock၊ အဝယ်၊ အရောင်း၊ အသုံးစရိတ်၊ '
-          'Supplier၊ Barcode၊ Sync Outbox နှင့် Conflict အဟောင်းများကို အပြီးဖျက်ပါမည်။\n\n'
-          'Cloud Login၊ Pharmacy ID၊ Device ID နှင့် Local User အကောင့်များကို မဖျက်ပါ။ '
-          'ဒီလုပ်ဆောင်ချက်ကို ပြန်ပြင်၍မရပါ။',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('မလုပ်တော့ပါ'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Local Data အဟောင်းများ ဖျက်မည်'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    setState(() { busy = true; error = null; });
-    try {
-      await DatabaseHelper.instance.clearLocalOperationalDataForFreshStart();
-      await widget.onCompleted();
-    } catch (e) {
-      if (mounted) setState(() => error = e.toString());
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('စနစ်အသစ် စတင်ရန်')),
-    body: Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_sync_outlined, size: 64, color: Color(0xFF087F83)),
-              const SizedBox(height: 18),
-              const Text(
-                'Cloud Data အသစ်နှင့် စတင်အသုံးပြုရန်',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'ဒီစက်မှာ ယခင်အသုံးပြုခဲ့တဲ့ Local Data နှင့် Sync Outbox များ ကျန်ရှိနေနိုင်ပါတယ်။ '
-                'အဟောင်းတွေ Cloud ကို ပြန်မတက်စေရန် Sync ကို ယာယီပိတ်ထားပါတယ်။',
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('ရှင်းလင်းမည့်အချက်များ', style: TextStyle(fontWeight: FontWeight.bold)),
-                      SizedBox(height: 8),
-                      Text('• ဆေးစာရင်း၊ Supplier၊ Barcode'),
-                      Text('• Stock Batch၊ အဝယ်၊ အရောင်း၊ အသုံးစရိတ်'),
-                      Text('• Stock Movement၊ Adjustment၊ Sync Outbox နှင့် Conflict'),
-                      SizedBox(height: 10),
-                      Text('မဖျက်ဘဲ ထိန်းသိမ်းမည့်အချက်များ', style: TextStyle(fontWeight: FontWeight.bold)),
-                      SizedBox(height: 8),
-                      Text('• Cloud Login နှင့် Pharmacy ID'),
-                      Text('• ဒီစက်၏ Device ID နှင့် Local User အကောင့်'),
-                    ],
-                  ),
-                ),
-              ),
-              if (error != null) ...[
-                const SizedBox(height: 12),
-                Text(error!, style: const TextStyle(color: Colors.red)),
-              ],
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: busy ? null : _clearOldLocalData,
-                  icon: busy
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.delete_sweep_outlined),
-                  label: Text(busy ? 'ရှင်းလင်းနေသည်...' : 'Local Data အဟောင်းများ ရှင်းလင်းပြီး စတင်မည်'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-}
