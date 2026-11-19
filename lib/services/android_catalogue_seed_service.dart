@@ -230,7 +230,7 @@ class AndroidCatalogueSeedService {
       if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }
-      if (result['status'] == 'accepted') {
+      if (result['status'] == 'accepted' || result['status'] == 'already_applied') {
         final uploadedSuppliers = (result['suppliers'] as num?)?.toInt() ?? -1;
         final uploadedProducts = (result['products'] as num?)?.toInt() ?? -1;
         final uploadedBatches = (result['batches'] as num?)?.toInt() ?? -1;
