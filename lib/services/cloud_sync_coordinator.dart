@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -17,7 +19,7 @@ class CloudSyncCoordinator {
   bool _running = false;
 
   Future<Map<String, dynamic>> pullOnly() => _run(() async {
-        final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
+        final pull = await AndroidCloudPullService.instance.pullAllAvailableData(allowLegacyBarcodeRelink: Platform.isWindows);
         return {'status': pull['status'], 'pull': pull};
       });
 
