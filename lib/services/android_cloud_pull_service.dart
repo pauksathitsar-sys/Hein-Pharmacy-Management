@@ -23,7 +23,13 @@ class AndroidCloudPullService {
     _running = true;
     var received = 0;
     var updated = 0;
+    var relinked = 0;
     var conflicts = 0;
+    String normalized(Object? value) {
+      if (value == null) return '';
+      if (value is num) return value.toDouble().toStringAsFixed(6);
+      return value.toString().trim();
+    }
     try {
       final client = Supabase.instance.client;
       final user = client.auth.currentUser;
@@ -95,9 +101,9 @@ class AndroidCloudPullService {
                 table,
                 where: uniqueWhere,
                 whereArgs: [uniqueValue],
-                limit: 1,
+                limit: 2,
               );
-              final duplicate = duplicateRows.isEmpty ? null : duplicateRows.first;
+              final duplicate = duplicateRows.length == 1 ? duplicateRows.first : null;
 
               final localSyncStatus = (local?['sync_status'] ?? 'local').toString();
               if (local != null && localSyncStatus != 'synced') {
@@ -107,8 +113,51 @@ class AndroidCloudPullService {
                 return;
               }
               if (local == null && duplicate != null) {
+                // A legacy device may already contain the exact Cloud catalogue
+                // row under a temporary/local UUID. Re-link its identity only
+                // when every business field is identical and no queued edit or
+                // existing Cloud row owns the old UUID. Keep the local PK so
+                // batches and historical foreign keys remain intact.
+                final oldUuid = (duplicate['cloud_uuid'] ?? '').toString().trim();
+                final pending = oldUuid.isEmpty
+                    ? const <Map<String, Object?>>[]
+                    : await txn.query(
+                        'sync_outbox',
+                        columns: ['id'],
+                        where: 'entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                        whereArgs: [oldUuid, 'pending', 'failed', 'in_progress', 'conflict'],
+                        limit: 1,
+                      );
+                final oldCloudRow = oldUuid.isEmpty
+                    ? null
+                    : await client.from(table).select('id')
+                        .eq('id', oldUuid).eq('pharmacy_id', pharmacyId)
+                        .maybeSingle();
+                final fields = table == 'suppliers'
+                    ? const ['name', 'phone', 'address', 'note']
+                    : const ['name', 'name_key', 'barcode', 'min_stock'];
+                final exactMatch = fields.every((field) =>
+                    normalized(duplicate[field]) == normalized(remote[field]));
+                if (pending.isEmpty && oldCloudRow == null && exactMatch) {
+                  await txn.update(table, {
+                    'cloud_uuid': cloudId,
+                    'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
+                    'sync_status': 'synced',
+                    'sync_updated_at': remote['updated_at']?.toString(),
+                  }, where: 'id = ?', whereArgs: [duplicate['id']]);
+                  relinked++;
+                  return;
+                }
                 await _recordConflict(txn, table, cloudId, duplicate, remote,
-                    'တူညီသောအမည်/Name Key ဖြင့် Local မှတ်တမ်း ရှိနေသည်');
+                    duplicateRows.length > 1
+                        ? 'တူညီသောအမည်ဖြင့် Local မှတ်တမ်းများ အများအပြားရှိသည်'
+                        : 'Local/Cloud အချက်အလက် မတူညီခြင်း၊ Sync Queue ရှိခြင်း သို့မဟုတ် Cloud UUID အဟောင်းကို အသုံးပြုနေခြင်းကြောင့် အလိုအလျောက် မချိတ်ဆက်ပါ');
+                conflicts++;
+                return;
+              }
+              if (local == null && duplicateRows.length > 1) {
+                await _recordConflict(txn, table, cloudId, duplicateRows.first, remote,
+                    'တူညီသောအမည်ဖြင့် Local မှတ်တမ်းများ အများအပြားရှိသည်');
                 conflicts++;
                 return;
               }
@@ -163,6 +212,7 @@ class AndroidCloudPullService {
         'status': 'completed',
         'received': received,
         'updated': updated,
+        'relinked': relinked,
         'conflicts': conflicts,
       };
     } finally {
