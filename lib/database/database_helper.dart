@@ -82,11 +82,11 @@ class DatabaseHelper {
           await _ensureCloudSyncSchema(db);
         }
         if (oldVersion < 11) {
-          // Production Cloud was intentionally reset. Require every existing
-          // installation to clear its stale local business rows/outbox before sync.
+          // Never require a destructive local reset during an app upgrade.
+          // Existing stock, transactions, outbox and conflict history stay intact.
           await db.insert('sync_state', {
             'key': 'fresh_start_required',
-            'value': 'true',
+            'value': 'false',
             'updated_at': DateTime.now().toUtc().toIso8601String(),
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
@@ -225,40 +225,6 @@ class DatabaseHelper {
       'created_at': now,
       'status': 'pending',
     });
-  }
-
-  /// Clears stale local business data after a deliberate Cloud fresh start.
-  /// Keeps local users and the authenticated pharmacy/device identity intact.
-  Future<Map<String, int>> clearLocalOperationalDataForFreshStart() async {
-    final db = await database;
-    const deleteOrder = <String>[
-      'sale_items', 'purchase_items', 'stock_movements', 'stock_adjustments',
-      'batches', 'sales', 'purchase_headers', 'expenses',
-      'product_barcodes', 'suppliers', 'products',
-      'sync_outbox', 'sync_conflicts',
-    ];
-    final counts = <String, int>{};
-    await db.transaction((txn) async {
-      for (final table in deleteOrder) {
-        counts[table] = Sqflite.firstIntValue(
-          await txn.rawQuery('SELECT COUNT(*) FROM $table'),
-        ) ?? 0;
-      }
-      for (final table in deleteOrder) {
-        await txn.delete(table);
-      }
-      // Preserve only the signed-in pharmacy and this installation's identity.
-      await txn.delete(
-        'sync_state',
-        where: "key NOT IN ('pharmacy_id','device_uuid','cloud_enabled','cloud_user_id','pharmacy_name')",
-      );
-      await txn.insert('sync_state', {
-        'key': 'fresh_start_required',
-        'value': 'false',
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-    }, exclusive: true);
-    return counts;
   }
 
   /// Read-only pre-sync integrity report. Never changes local or cloud data.
