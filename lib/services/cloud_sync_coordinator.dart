@@ -34,7 +34,7 @@ class CloudSyncCoordinator {
         if (push['status'] == 'busy') {
           return {'status': 'busy', 'stage': 'push', 'push': push};
         }
-        final pull = await AndroidCloudPullService.instance.pullAllAvailableData();
+        final pull = await AndroidCloudPullService.instance.pullAllAvailableData(allowLegacyBarcodeRelink: Platform.isWindows);
         if (pull['status'] == 'busy') {
           return {'status': 'busy', 'stage': 'pull', 'push': push, 'pull': pull};
         }
@@ -51,7 +51,7 @@ class CloudSyncCoordinator {
   /// Automatic sync pulls first to avoid pushing stale catalogue snapshots,
   /// then pushes queued local changes and pulls once more to confirm the result.
   Future<Map<String, dynamic>> autoSync() => _run(() async {
-        final before = await AndroidCloudPullService.instance.pullAllAvailableData();
+        final before = await AndroidCloudPullService.instance.pullAllAvailableData(allowLegacyBarcodeRelink: Platform.isWindows);
         if (before['status'] == 'busy') {
           return {'status': 'busy', 'stage': 'initial_pull', 'before': before};
         }
@@ -59,7 +59,7 @@ class CloudSyncCoordinator {
         if (push['status'] == 'busy') {
           return {'status': 'busy', 'stage': 'push', 'before': before, 'push': push};
         }
-        final after = await AndroidCloudPullService.instance.pullAllAvailableData();
+        final after = await AndroidCloudPullService.instance.pullAllAvailableData(allowLegacyBarcodeRelink: Platform.isWindows);
         if (after['status'] == 'busy') {
           return {'status': 'busy', 'stage': 'final_pull', 'before': before,
             'push': push, 'after': after};
