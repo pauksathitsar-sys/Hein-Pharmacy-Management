@@ -67,11 +67,19 @@ class AndroidCatalogueSeedService {
         throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
       }
 
+      // Freeze the outbox boundary before reading the catalogue snapshot.
+      // Any edit queued while the network upload is running must remain pending.
+      final outboxMaxRows = await db.rawQuery(
+        'SELECT COALESCE(MAX(id), 0) AS max_id FROM sync_outbox',
+      );
+      final snapshotOutboxMaxId =
+          (outboxMaxRows.first['max_id'] as num?)?.toInt() ?? 0;
+
       final supplierRows = await db.query(
         'suppliers',
         columns: [
           'id', 'cloud_uuid', 'name', 'phone', 'address', 'note',
-          'created_at', 'sync_updated_at',
+          'created_at', 'sync_updated_at', 'sync_version',
         ],
         orderBy: 'id ASC',
       );
@@ -85,7 +93,7 @@ class AndroidCatalogueSeedService {
       );
       final barcodeRows = await db.rawQuery('''
         SELECT pb.cloud_uuid, pb.barcode, pb.kind, pb.created_at,
-               p.cloud_uuid AS product_uuid
+               pb.sync_version, p.cloud_uuid AS product_uuid
         FROM product_barcodes pb
         JOIN products p ON p.id = pb.product_id
         ORDER BY pb.id ASC
@@ -339,21 +347,42 @@ class AndroidCatalogueSeedService {
           'updated_at': completedAt,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-        // The accepted atomic snapshot contains the current catalogue and
-        // baseline stock. Mark only those snapshot rows as uploaded; retain
-        // conflict history but resolve batch events covered by this snapshot.
+        // Resolve only queue events that existed before the uploaded snapshot
+        // boundary. New edits made while the RPC was in flight stay pending.
         await txn.rawUpdate(
           "UPDATE sync_outbox SET status='synced', last_error=NULL "
-          "WHERE entity_type IN ('suppliers','products','product_barcodes','batches') "
+          "WHERE id <= ? "
+          "AND entity_type IN ('suppliers','products','product_barcodes','batches') "
           "AND operation='upsert' AND status IN ('pending','failed','conflict')",
+          [snapshotOutboxMaxId],
         );
-        for (final table in ['suppliers', 'products', 'product_barcodes', 'batches']) {
-          await txn.update(table, {'sync_status': 'synced'});
+
+        // Mark a local row synced only if its version still matches the snapshot.
+        Future<void> markSnapshotRowsSynced(
+          String table,
+          List<Map<String, Object?>> rows,
+        ) async {
+          for (final row in rows) {
+            await txn.update(
+              table,
+              {'sync_status': 'synced'},
+              where: 'cloud_uuid = ? AND sync_version = ?',
+              whereArgs: [row['cloud_uuid'], row['sync_version'] ?? 1],
+            );
+          }
         }
+
+        await markSnapshotRowsSynced('suppliers', supplierRows);
+        await markSnapshotRowsSynced('products', productRows);
+        await markSnapshotRowsSynced('product_barcodes', barcodeRows);
+        await markSnapshotRowsSynced('batches', batchRows);
+
         await txn.rawUpdate(
           "UPDATE sync_conflicts SET resolved_at=? "
-          "WHERE entity_type='batches' AND resolved_at IS NULL",
-          [completedAt],
+          "WHERE entity_type='batches' AND resolved_at IS NULL "
+          "AND operation_uuid IN (SELECT operation_uuid FROM sync_outbox "
+          "WHERE entity_type='batches' AND id <= ?)",
+          [completedAt, snapshotOutboxMaxId],
         );
       });
 
