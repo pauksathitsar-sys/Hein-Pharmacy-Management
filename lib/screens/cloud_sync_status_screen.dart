@@ -142,7 +142,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           params: {
             'p_name': credentials[3],
             'p_device_id': deviceId,
-            'p_device_label': 'Hein Pharmacy Android',
+            'p_device_label': Platform.isWindows ? 'Hein Pharmacy Windows' : 'Hein Pharmacy Android',
             'p_platform': platform,
           },
         );
