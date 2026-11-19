@@ -308,7 +308,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           '${(results[key] as Map?)?[field] ?? 0}';
       final message = [
         'အခြေအနေ: ${result['status'] ?? 'unknown'}',
-        'ဆေး/Supplier: ${countFor('catalogue', 'updated')}',
+        'ဆေး/Supplier: ${countFor('catalogue', 'updated')} • ပြန်ချိတ် ${countFor('catalogue', 'relinked')}',
         'Barcode: ${countFor('barcodes', 'inserted')} အသစ် • '
             'ပြန်ချိတ် ${countFor('barcodes', 'relinked')} • '
             'Conflict ${countFor('barcodes', 'conflicts')}',
@@ -522,7 +522,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         final row = value is Map ? value : const <String, dynamic>{};
         return sum + ((row[field] as num?)?.toInt() ?? 0);
       });
-      final pulled = sumField('inserted') + sumField('updated');
+      final pulled = sumField('inserted') + sumField('updated') + sumField('relinked');
       final pullConflicts = sumField('conflicts');
       final sent = (push['sent'] as num?)?.toInt() ?? 0;
       final failed = (push['failed'] as num?)?.toInt() ?? 0;
