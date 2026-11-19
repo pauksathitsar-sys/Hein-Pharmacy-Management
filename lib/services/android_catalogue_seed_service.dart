@@ -341,7 +341,27 @@ class AndroidCatalogueSeedService {
       if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }
-      if (result['status'] == 'accepted') {
+      if (result['status'] == 'already_applied') {
+        // Read the original atomic RPC counts for a retry after a lost response.
+        final previousOperation = await client.from('sync_operations')
+            .select('response')
+            .eq('operation_id', operationId)
+            .eq('pharmacy_id', pharmacyId)
+            .maybeSingle();
+        final previousResponse = previousOperation?['response'];
+        if (previousResponse is! Map) {
+          throw StateError(
+            'Cloud က Upload အောင်မြင်ဟု ပြန်ပြောသော်လည်း မူလအရေအတွက်မှတ်တမ်း မတွေ့ပါ။ '
+            'Local Queue ကို မဖြေရှင်းထားပါ။',
+          );
+        }
+        for (final key in ['suppliers', 'products', 'barcodes', 'batches']) {
+          result[key] = previousResponse[key];
+        }
+      }
+      final canCompareCurrentCounts = result['status'] == 'accepted' ||
+          (snapshotOutboxMaxId > 0 && currentOutboxMaxId == snapshotOutboxMaxId);
+      if (canCompareCurrentCounts) {
         final uploadedSuppliers = (result['suppliers'] as num?)?.toInt() ?? -1;
         final uploadedProducts = (result['products'] as num?)?.toInt() ?? -1;
         final uploadedBatches = (result['batches'] as num?)?.toInt() ?? -1;
