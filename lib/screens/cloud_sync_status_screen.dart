@@ -136,7 +136,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'key': 'device_uuid', 'value': deviceId,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
-        final platform = Theme.of(context).platform == TargetPlatform.android ? 'android' : 'web';
+        final platform = Platform.isWindows ? 'windows' : Platform.isAndroid ? 'android' : 'other';
         final pharmacyId = await Supabase.instance.client.rpc(
           'create_pharmacy_for_current_user',
           params: {
@@ -219,8 +219,8 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           await client.rpc('register_pharmacy_device', params: {
             'p_pharmacy_id': state['pharmacy_id']!,
             'p_device_id': deviceId,
-            'p_device_label': 'Hein Pharmacy Android',
-            'p_platform': 'android',
+            'p_device_label': Platform.isWindows ? 'Hein Pharmacy Windows' : 'Hein Pharmacy Android',
+            'p_platform': Platform.isWindows ? 'windows' : 'android',
           });
         } catch (e) { remoteError = e.toString(); }
       }
@@ -307,6 +307,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       String countFor(String key, String field) =>
           '${(results[key] as Map?)?[field] ?? 0}';
       final message = [
+        'အခြေအနေ: ${result['status'] ?? 'unknown'}',
         'ဆေး/Supplier: ${countFor('catalogue', 'updated')}',
         'Barcode: ${countFor('barcodes', 'inserted')} အသစ် • '
             'ပြန်ချိတ် ${countFor('barcodes', 'relinked')} • '
@@ -503,13 +504,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   /// Unsupported outbox entities remain queued; this is not a destructive reset.
   Future<void> _fullSyncNow() async {
     if (fullSyncing || syncing || pulling) return;
-    if (compatibilityReport['ready'] != true) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Full Sync မလုပ်မီ Data ကိုက်ညီမှုစစ်ဆေးပြီး ပြဿနာများကို အရင်ဖြေရှင်းပါ။')),
-      );
-      await _checkCompatibility();
-      return;
-    }
     setState(() => fullSyncing = true);
     try {
       final coordinated = await CloudSyncCoordinator.instance.fullSync(limit: 100);
@@ -1095,11 +1089,11 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: fullSyncing || syncing || pulling || loading || compatibilityReport['ready'] != true ? null : _fullSyncNow,
+              onPressed: fullSyncing || syncing || pulling || loading || compatibilityReport.isEmpty ? null : _fullSyncNow,
               icon: fullSyncing
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.sync_alt),
-              label: Text(fullSyncing ? 'နှစ်ဘက် Sync လုပ်နေသည်...' : compatibilityReport['ready'] == true ? 'နှစ်ဘက် Full Sync လုပ်ရန်' : 'ကိုက်ညီမှုအောင်မြင်မှ Full Sync လုပ်နိုင်မည်'),
+              label: Text(fullSyncing ? 'နှစ်ဘက် Sync လုပ်နေသည်...' : 'နှစ်ဘက် Full Sync လုပ်ရန်'),
             ),
           ],
         ))),
