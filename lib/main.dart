@@ -192,6 +192,10 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     future: DatabaseHelper.instance.summary(),
     builder: (context, s) {
       final v = s.data ?? {'products': 0, 'units': 0, 'low': 0, 'expiry': 0};
+      final screenWidth = MediaQuery.sizeOf(context).width;
+      final desktopLayout = screenWidth >= 1100;
+      final statColumns = desktopLayout ? 4 : 2;
+      final menuColumns = desktopLayout ? 6 : screenWidth >= 700 ? 4 : 3;
       return ListView(
         padding: EdgeInsets.zero,
         children: [
@@ -222,8 +226,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                 Text('${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 22),
                 GridView.count(
-                  crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                  crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.20,
+                  crossAxisCount: statColumns, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                  crossAxisSpacing: 12, mainAxisSpacing: 12,
+                  childAspectRatio: desktopLayout ? 2.15 : 1.20,
                   children: [
                     _statCard(t('ယနေ့အရောင်း', "Today's Sales"), '${v['sales']} MMK', Icons.point_of_sale_outlined, () => openStat('sales')),
                     _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined, () => openStat('products')),
@@ -240,8 +245,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               Text(t('Main Menu', 'Main Menu'), style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: Color(0xFF171C1A))),
               const SizedBox(height: 16),
               GridView.count(
-                crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.82,
+                crossAxisCount: menuColumns, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 12, mainAxisSpacing: 12,
+                childAspectRatio: desktopLayout ? 1.35 : 0.82,
                 children: [
                   _menuTile(t('ဆေးစာရင်း', 'Medicines'), Icons.medication_outlined, 'Medicines'),
                   _menuTile(t('အရောင်း', 'Sales'), Icons.shopping_cart_outlined, 'Sales'),
