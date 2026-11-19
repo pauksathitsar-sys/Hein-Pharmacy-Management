@@ -1,5 +1,4 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../database/database_helper.dart';
 
 import 'android_outbox_sync_service.dart';
 import 'android_cloud_pull_service.dart';
@@ -79,20 +78,6 @@ class CloudSyncCoordinator {
     if (_running) return {'status': 'busy'};
     if (Supabase.instance.client.auth.currentUser == null) {
       throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
-    }
-    final db = await DatabaseHelper.instance.database;
-    final resetRows = await db.query(
-      'sync_state',
-      columns: ['value'],
-      where: 'key = ?',
-      whereArgs: ['fresh_start_required'],
-      limit: 1,
-    );
-    if (resetRows.isNotEmpty &&
-        (resetRows.first['value'] ?? '').toString() == 'true') {
-      throw StateError(
-        'Cloud Sync မလုပ်နိုင်သေးပါ။ Local Data အဟောင်းများကို အရင်ရှင်းလင်းပါ။',
-      );
     }
     _running = true;
     try {
