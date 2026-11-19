@@ -227,7 +227,7 @@ class AndroidCatalogueSeedService {
         'p_batches': batches,
       });
       final result = Map<String, dynamic>.from(response as Map);
-      if (result['status'] != 'accepted') {
+      if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }
 
@@ -240,6 +240,10 @@ class AndroidCatalogueSeedService {
 
       return {
         ...result,
+        'suppliers': result['suppliers'] ?? suppliers.length,
+        'products': result['products'] ?? products.length,
+        'barcodes': result['barcodes'] ?? barcodes.length,
+        'batches': result['batches'] ?? batches.length,
         'local_suppliers': suppliers.length,
         'local_products': products.length,
         'local_barcodes': barcodes.length,
