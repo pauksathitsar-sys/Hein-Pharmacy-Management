@@ -56,6 +56,39 @@ begin
     return jsonb_build_object('status','already_applied');
   end if;
 
+  -- This RPC establishes the initial stock baseline only. Never overwrite
+  -- existing Cloud stock quantities through a catalogue snapshot.
+  if exists (
+    select 1 from public.batches
+    where pharmacy_id = p_pharmacy_id
+  ) then
+    raise exception 'Cloud batches already exist; initial catalogue seed is closed';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_to_recordset(coalesce(p_products, '[]'::jsonb))
+      as x(id uuid, name_key text)
+    join public.products p
+      on p.pharmacy_id = p_pharmacy_id
+     and p.name_key = x.name_key
+     and p.id <> x.id
+  ) then
+    raise exception 'Product name key is already assigned to another Cloud UUID';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_to_recordset(coalesce(p_suppliers, '[]'::jsonb))
+      as x(id uuid, name text)
+    join public.suppliers s
+      on s.pharmacy_id = p_pharmacy_id
+     and lower(trim(s.name)) = lower(trim(x.name))
+     and s.id <> x.id
+  ) then
+    raise exception 'Supplier name is already assigned to another Cloud UUID';
+  end if;
+
   insert into public.suppliers(
     id, pharmacy_id, name, phone, address, note, created_at, updated_at
   )
