@@ -1,5 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sqflite/sqflite.dart';
 
+import '../database/database_helper.dart';
 import 'android_outbox_sync_service.dart';
 import 'android_cloud_pull_service.dart';
 
@@ -76,8 +78,42 @@ class CloudSyncCoordinator {
     Future<Map<String, dynamic>> Function() action,
   ) async {
     if (_running) return {'status': 'busy'};
-    if (Supabase.instance.client.auth.currentUser == null) {
+    final client = Supabase.instance.client;
+    if (client.auth.currentUser == null) {
       throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
+    }
+
+    // Keep legacy local catalogue/outbox data safe after the Cloud reset.
+    // The first device must complete the explicit atomic catalogue seed before
+    // ordinary queue sync can push individual legacy rows into an empty stock.
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query(
+      'sync_state',
+      columns: ['key', 'value'],
+      where: 'key IN (?, ?)',
+      whereArgs: ['pharmacy_id', 'catalogue_seed_completed_at'],
+    );
+    final state = <String, String>{
+      for (final row in stateRows)
+        row['key'].toString(): (row['value'] ?? '').toString(),
+    };
+    final localBatches = Sqflite.firstIntValue(
+      await db.rawQuery('SELECT COUNT(*) FROM batches'),
+    ) ?? 0;
+    if ((state['catalogue_seed_completed_at'] ?? '').isEmpty &&
+        localBatches > 0) {
+      final pharmacyId = state['pharmacy_id'] ?? '';
+      if (pharmacyId.isNotEmpty) {
+        final cloudBatches = await client.from('batches').select('id')
+            .eq('pharmacy_id', pharmacyId).limit(1);
+        if (cloudBatches.isEmpty) {
+          throw StateError(
+            'Cloud Stock အခြေခံစာရင်း မတင်ရသေးပါ။ '
+            'Catalogue Cloud Upload ကို အရင်အောင်မြင်အောင် လုပ်ပါ။ '
+            'Local Stock နဲ့ Sync Queue ကို မဖျက်ထားပါ။',
+          );
+        }
+      }
     }
     _running = true;
     try {
