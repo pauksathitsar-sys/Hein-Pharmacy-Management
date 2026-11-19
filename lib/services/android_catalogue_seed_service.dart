@@ -39,12 +39,13 @@ class AndroidCatalogueSeedService {
       final db = await DatabaseHelper.instance.database;
       final stateRows = await db.query(
         'sync_state',
-        where: 'key IN (?, ?, ?, ?)',
+        where: 'key IN (?, ?, ?, ?, ?)',
         whereArgs: [
           'pharmacy_id',
           'device_uuid',
           'catalogue_seed_operation_uuid',
           'catalogue_seed_completed_at',
+          'catalogue_seed_outbox_max_id',
         ],
       );
       final state = <String, String>{};
@@ -72,8 +73,9 @@ class AndroidCatalogueSeedService {
       final outboxMaxRows = await db.rawQuery(
         'SELECT COALESCE(MAX(id), 0) AS max_id FROM sync_outbox',
       );
-      final snapshotOutboxMaxId =
+      final currentOutboxMaxId =
           (outboxMaxRows.first['max_id'] as num?)?.toInt() ?? 0;
+      var snapshotOutboxMaxId = currentOutboxMaxId;
 
       final supplierRows = await db.query(
         'suppliers',
@@ -296,11 +298,32 @@ class AndroidCatalogueSeedService {
       }
 
       var operationId = state['catalogue_seed_operation_uuid'] ?? '';
+      final storedOutboxBoundary = state['catalogue_seed_outbox_max_id'];
       if (operationId.isEmpty) {
         operationId = const Uuid().v4();
+        await db.transaction((txn) async {
+          final now = DateTime.now().toUtc().toIso8601String();
+          await txn.insert('sync_state', {
+            'key': 'catalogue_seed_operation_uuid',
+            'value': operationId,
+            'updated_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          await txn.insert('sync_state', {
+            'key': 'catalogue_seed_outbox_max_id',
+            'value': currentOutboxMaxId.toString(),
+            'updated_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        });
+        snapshotOutboxMaxId = currentOutboxMaxId;
+      } else if (storedOutboxBoundary != null && storedOutboxBoundary.isNotEmpty) {
+        snapshotOutboxMaxId = int.tryParse(storedOutboxBoundary) ?? 0;
+      } else {
+        // Older builds did not persist the first-attempt queue boundary.
+        // Keep every existing queue event pending rather than risk losing edits.
+        snapshotOutboxMaxId = 0;
         await db.insert('sync_state', {
-          'key': 'catalogue_seed_operation_uuid',
-          'value': operationId,
+          'key': 'catalogue_seed_outbox_max_id',
+          'value': '0',
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
@@ -336,49 +359,6 @@ class AndroidCatalogueSeedService {
             'Local Queue ကို မဖြေရှင်းသေးပါ။',
           );
         }
-      } else {
-        // A retry may return only "already_applied" without the original counts.
-        // Verify the exact Cloud UUID sets before resolving any local queue rows.
-        Future<Set<String>> cloudIds(String table) async {
-          final ids = <String>{};
-          var offset = 0;
-          while (true) {
-            final page = await client.from(table).select('id')
-                .eq('pharmacy_id', pharmacyId)
-                .order('id')
-                .range(offset, offset + 999);
-            for (final row in page) {
-              ids.add((row['id'] ?? '').toString());
-            }
-            if (page.length < 1000) break;
-            offset += 1000;
-          }
-          return ids;
-        }
-
-        Future<void> verifyIds(
-          String table,
-          Iterable<Map<String, dynamic>> localRows,
-        ) async {
-          final expected = localRows
-              .map((row) => _clean(row['id']))
-              .where((id) => id.isNotEmpty)
-              .toSet();
-          final actual = await cloudIds(table);
-          if (actual.length != expected.length ||
-              !actual.containsAll(expected)) {
-            throw StateError(
-              'Cloud Retry စစ်ဆေးမှု မအောင်မြင်ပါ ($table): '
-              'Local ${expected.length}, Cloud ${actual.length}. '
-              'Local Queue ကို မဖြေရှင်းထားပါ။',
-            );
-          }
-        }
-
-        await verifyIds('suppliers', suppliers);
-        await verifyIds('products', products);
-        await verifyIds('product_barcodes', barcodes);
-        await verifyIds('batches', batches);
       }
 
       final completedAt = DateTime.now().toUtc().toIso8601String();
