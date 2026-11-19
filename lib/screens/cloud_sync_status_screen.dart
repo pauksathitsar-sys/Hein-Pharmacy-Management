@@ -306,14 +306,20 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       final errors = Map<String, dynamic>.from(result['errors'] as Map? ?? {});
       String countFor(String key, String field) =>
           '${(results[key] as Map?)?[field] ?? 0}';
+      final barcodeResult = Map<String, dynamic>.from(
+        results['barcodes'] as Map? ?? {},
+      );
       final message = [
         'ဆေး/Supplier: ${countFor('catalogue', 'updated')}',
+        'Barcode: ${countFor('barcodes', 'inserted')} အသစ် • '
+            'ပြန်ချိတ် ${countFor('barcodes', 'relinked')} • '
+            'Conflict ${countFor('barcodes', 'conflicts')}',
         'Stock Batch: ${countFor('batches', 'inserted')} အသစ်',
         'Expense: ${countFor('expenses', 'inserted')} အသစ်',
         'Movement: ${countFor('movements', 'inserted')} အသစ်',
         'Adjustment: ${countFor('adjustments', 'inserted')} အသစ်',
-        'Conflict: ${results.values.fold<int>(0, (sum, item) => sum + ((item['conflicts'] as num?)?.toInt() ?? 0))}',
-        if (errors.isNotEmpty) 'အမှား: ${errors.length} မျိုး',
+        'Conflict စုစုပေါင်း: ${results.values.fold<int>(0, (sum, item) => sum + ((item['conflicts'] as num?)?.toInt() ?? 0))}',
+        if (errors.isNotEmpty) 'အမှား: ${errors.keys.join(', ')}',
       ].join(' • ');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message), duration: const Duration(seconds: 8)),
