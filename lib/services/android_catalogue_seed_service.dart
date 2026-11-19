@@ -127,6 +127,25 @@ class AndroidCatalogueSeedService {
         });
       }
 
+      // Detect legacy Cloud suppliers with the same name but a different UUID
+      // before the atomic RPC, and report the exact conflicting name.
+      final cloudSupplierRows = await client.from('suppliers')
+          .select('id,name').eq('pharmacy_id', pharmacyId);
+      final cloudSupplierIdsByName = <String, String>{
+        for (final row in cloudSupplierRows)
+          _key(_clean(row['name'])): _clean(row['id']),
+      };
+      for (final row in suppliers) {
+        final cloudId = cloudSupplierIdsByName[_key(_clean(row['name']))];
+        if (cloudId != null && cloudId != row['id']) {
+          throw StateError(
+            'Cloud Supplier အမည်တူ UUID မတူပါ: ${row['name']}။ '
+            'Local နဲ့ Cloud Supplier ကို အရင်ညှိရန်လိုသည်။ '
+            'မည်သည့် Stock Data ကိုမျှ မပြောင်းထားပါ။',
+          );
+        }
+      }
+
       final productIds = <String>{};
       final productKeys = <String>{};
       final products = <Map<String, dynamic>>[];
@@ -149,6 +168,25 @@ class AndroidCatalogueSeedService {
           'deleted_at': row['deleted_at'],
           'version': row['sync_version'] ?? 1,
         });
+      }
+
+      // Product name keys are unique per pharmacy. Catch legacy UUID collisions
+      // before upload so no partial/opaque Postgres error reaches the user.
+      final cloudProductRows = await client.from('products')
+          .select('id,name_key').eq('pharmacy_id', pharmacyId);
+      final cloudProductIdsByKey = <String, String>{
+        for (final row in cloudProductRows)
+          _key(_clean(row['name_key'])): _clean(row['id']),
+      };
+      for (final row in products) {
+        final cloudId = cloudProductIdsByKey[_key(_clean(row['name_key']))];
+        if (cloudId != null && cloudId != row['id']) {
+          throw StateError(
+            'Cloud ဆေးအမည် Key တူပြီး UUID မတူပါ: ${row['name']}။ '
+            'Local နဲ့ Cloud ဆေးစာရင်းကို အရင်ညှိရန်လိုသည်။ '
+            'Stock Data ကို မပြောင်းထားပါ။',
+          );
+        }
       }
 
       final barcodes = <Map<String, dynamic>>[];
