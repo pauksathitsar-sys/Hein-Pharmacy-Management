@@ -230,7 +230,7 @@ class AndroidCatalogueSeedService {
       if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }
-      if (result['status'] == 'accepted' || result['status'] == 'already_applied') {
+      if (result['status'] == 'accepted') {
         final uploadedSuppliers = (result['suppliers'] as num?)?.toInt() ?? -1;
         final uploadedProducts = (result['products'] as num?)?.toInt() ?? -1;
         final uploadedBatches = (result['batches'] as num?)?.toInt() ?? -1;
@@ -248,6 +248,49 @@ class AndroidCatalogueSeedService {
             'Local Queue ကို မဖြေရှင်းသေးပါ။',
           );
         }
+      } else {
+        // A retry may return only "already_applied" without the original counts.
+        // Verify the exact Cloud UUID sets before resolving any local queue rows.
+        Future<Set<String>> cloudIds(String table) async {
+          final ids = <String>{};
+          var offset = 0;
+          while (true) {
+            final page = await client.from(table).select('id')
+                .eq('pharmacy_id', pharmacyId)
+                .order('id')
+                .range(offset, offset + 999);
+            for (final row in page) {
+              ids.add((row['id'] ?? '').toString());
+            }
+            if (page.length < 1000) break;
+            offset += 1000;
+          }
+          return ids;
+        }
+
+        Future<void> verifyIds(
+          String table,
+          Iterable<Map<String, dynamic>> localRows,
+        ) async {
+          final expected = localRows
+              .map((row) => _clean(row['id']))
+              .where((id) => id.isNotEmpty)
+              .toSet();
+          final actual = await cloudIds(table);
+          if (actual.length != expected.length ||
+              !actual.containsAll(expected)) {
+            throw StateError(
+              'Cloud Retry စစ်ဆေးမှု မအောင်မြင်ပါ ($table): '
+              'Local ${expected.length}, Cloud ${actual.length}. '
+              'Local Queue ကို မဖြေရှင်းထားပါ။',
+            );
+          }
+        }
+
+        await verifyIds('suppliers', suppliers);
+        await verifyIds('products', products);
+        await verifyIds('product_barcodes', barcodes);
+        await verifyIds('batches', batches);
       }
 
       final completedAt = DateTime.now().toUtc().toIso8601String();
