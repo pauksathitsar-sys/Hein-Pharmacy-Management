@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:excel_plus/excel_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -21,6 +23,20 @@ bool get isSupabaseConfigured =>
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) {
+    await windowManager.ensureInitialized();
+    const windowOptions = WindowOptions(
+      size: Size(1440, 900),
+      minimumSize: Size(1024, 700),
+      center: true,
+      title: 'Hein ဆေးဆိုင်',
+    );
+    await windowManager.waitUntilReadyToShow(windowOptions, () async {
+      await windowManager.maximize();
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  }
   // Keep the app fully usable offline when cloud configuration is absent.
   if (isSupabaseConfigured) {
     await Supabase.initialize(
