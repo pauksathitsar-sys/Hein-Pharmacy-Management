@@ -306,9 +306,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       final errors = Map<String, dynamic>.from(result['errors'] as Map? ?? {});
       String countFor(String key, String field) =>
           '${(results[key] as Map?)?[field] ?? 0}';
-      final barcodeResult = Map<String, dynamic>.from(
-        results['barcodes'] as Map? ?? {},
-      );
       final message = [
         'ဆေး/Supplier: ${countFor('catalogue', 'updated')}',
         'Barcode: ${countFor('barcodes', 'inserted')} အသစ် • '
