@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/production-fresh-start-local-reset
+      - fix/windows-cloud-sync-production-errors
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
