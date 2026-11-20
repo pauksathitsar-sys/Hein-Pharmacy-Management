@@ -683,6 +683,13 @@ class DatabaseHelper {
         final supplierName = (row['supplier'] ?? '').toString().trim();
         final supplierPhone = (row['supplier_phone'] ?? '').toString().trim();
         if (supplierName.isNotEmpty) {
+          final existingSupplier = await txn.query(
+            'suppliers',
+            columns: ['id'],
+            where: 'LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL',
+            whereArgs: [supplierName],
+            limit: 1,
+          );
           await txn.insert('suppliers', {
             'name': supplierName,
             'phone': supplierPhone.isEmpty ? null : supplierPhone,
@@ -697,13 +704,17 @@ class DatabaseHelper {
           if (supplierRows.isNotEmpty) {
             final supplierId = (supplierRows.first['id'] as num).toInt();
             final oldPhone = (supplierRows.first['phone'] ?? '').toString().trim();
+            final supplierCreated = existingSupplier.isEmpty;
             var phoneChanged = false;
             if (supplierPhone.isNotEmpty && supplierPhone != oldPhone) {
               await txn.update('suppliers', {'phone': supplierPhone},
                   where: 'id=?', whereArgs: [supplierId]);
               phoneChanged = true;
             }
-            if (queuedSuppliers.add(supplierId) || phoneChanged) {
+            // Re-importing the same Master_Sheet must not create a new
+            // outbox mutation for an unchanged supplier.
+            if ((queuedSuppliers.add(supplierId) && supplierCreated) ||
+                phoneChanged) {
               await _queueSyncRow(txn, 'suppliers', supplierId);
             }
           }
