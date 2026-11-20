@@ -173,6 +173,36 @@ class AndroidCloudPullService {
                       queuedIds,
                     );
                   }
+                  // Close only historical conflicts whose saved Local and
+                  // Cloud snapshots are both identical to the current Cloud
+                  // business fields. Leave genuine data mismatches unresolved.
+                  final openConflicts = await txn.query(
+                    'sync_conflicts',
+                    columns: ['id', 'local_payload', 'server_payload'],
+                    where: 'entity_type = ? AND entity_uuid = ? AND resolved_at IS NULL',
+                    whereArgs: [table, cloudId],
+                  );
+                  for (final conflict in openConflicts) {
+                    try {
+                      final localSnapshot = Map<String, dynamic>.from(
+                        jsonDecode((conflict['local_payload'] ?? '').toString()) as Map,
+                      );
+                      final serverSnapshot = Map<String, dynamic>.from(
+                        jsonDecode((conflict['server_payload'] ?? '').toString()) as Map,
+                      );
+                      final snapshotsMatch = fields.every((field) =>
+                          normalized(localSnapshot[field]) == normalized(remote[field]) &&
+                          normalized(serverSnapshot[field]) == normalized(remote[field]));
+                      if (snapshotsMatch) {
+                        await txn.update('sync_conflicts', {
+                          'resolved_at': DateTime.now().toUtc().toIso8601String(),
+                        }, where: 'id = ?', whereArgs: [conflict['id']]);
+                      }
+                    } catch (_) {
+                      // Malformed/legacy conflict snapshots must remain visible
+                      // for manual review.
+                    }
+                  }
                   await txn.update(table, {
                     'sync_status': 'synced',
                     'sync_version': remoteVersion,
