@@ -14,6 +14,7 @@ import 'screens/cloud_setup_screen.dart';
 import 'screens/cloud_sync_status_screen.dart';
 import 'screens/cloud_mismatch_repair_screen.dart';
 import 'screens/about_screen.dart';
+import 'screens/settings_screen.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabasePublishableKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -179,7 +180,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                             ? const CloudMismatchRepairScreen()
                             : route == 'Cloud Sync'
                                 ? const CloudSyncStatusScreen()
-                                : OperationsScreen(mode: route),
+                                : route == 'Settings'
+                                    ? const SettingsScreen()
+                                    : OperationsScreen(mode: route),
       ),
     );
     if (mounted && changed == true) setState(() {});
@@ -276,6 +279,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('Data မကိုက်ညီမှု ပြင်ရန်', 'Repair Data Mismatch'), Icons.rule_folder_outlined, 'Data Mismatch Repair'),
                   _menuTile(t('Backup / Restore', 'Backup / Restore'), Icons.backup_outlined, 'Backup'),
                   _menuTile(t('Cloud Sync', 'Cloud Sync'), Icons.cloud_sync_outlined, 'Cloud Sync'),
+                  _menuTile(t('ဆက်တင်များ', 'Settings'), Icons.settings_outlined, 'Settings'),
                   _menuTile(t('အကြောင်း', 'About'), Icons.info_outline_rounded, 'About'),
                 ],
               ),
