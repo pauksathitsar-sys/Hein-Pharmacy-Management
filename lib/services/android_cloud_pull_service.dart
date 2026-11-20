@@ -107,8 +107,41 @@ class AndroidCloudPullService {
 
               final localSyncStatus = (local?['sync_status'] ?? 'local').toString();
               if (local != null && localSyncStatus != 'synced') {
+                // Excel re-import can mark an unchanged catalogue row as
+                // pending even though it already has the same Cloud UUID and
+                // identical values. Do not report that harmless state as a
+                // conflict. Only acknowledge it when every business field
+                // matches, the product version matches, and no queued write
+                // exists for this entity. Real local edits remain protected.
+                final fields = table == 'suppliers'
+                    ? const ['name', 'phone', 'address', 'note']
+                    : const ['name', 'name_key', 'barcode', 'min_stock'];
+                final exactMatch = fields.every((field) =>
+                    normalized(local[field]) == normalized(remote[field]));
+                final queuedWrites = await txn.query(
+                  'sync_outbox',
+                  columns: ['id'],
+                  where: 'entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                  whereArgs: [cloudId, 'pending', 'failed', 'in_progress', 'conflict'],
+                  limit: 1,
+                );
+                final localVersion =
+                    (local['sync_version'] as num?)?.toInt() ?? 1;
+                final remoteVersion =
+                    (remote['version'] as num?)?.toInt() ?? 1;
+                final versionMatches =
+                    table == 'suppliers' || localVersion == remoteVersion;
+                if (exactMatch && versionMatches && queuedWrites.isEmpty) {
+                  await txn.update(table, {
+                    'sync_status': 'synced',
+                    'sync_version': remoteVersion,
+                    'sync_updated_at': remote['updated_at']?.toString(),
+                  }, where: 'id = ?', whereArgs: [local['id']]);
+                  updated++;
+                  return;
+                }
                 await _recordConflict(txn, table, cloudId, local, remote,
-                    'Local data သည် $localSyncStatus အခြေအနေဖြစ်သောကြောင့် Cloud data ကို မအစားထိုးပါ');
+                    'Local data သည် $localSyncStatus အခြေအနေဖြစ်ပြီး Cloud နှင့် အချက်အလက်/Version မတူညီခြင်း သို့မဟုတ် Sync Queue ရှိနေခြင်းကြောင့် Cloud data ကို မအစားထိုးပါ');
                 conflicts++;
                 return;
               }
