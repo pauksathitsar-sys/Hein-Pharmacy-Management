@@ -111,7 +111,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
           return _validatedExpiry(year, month, day);
         }
       }
-      final isoMatch = RegExp(r'^(\\d{4})-(\\d{1,2})-(\\d{1,2})').firstMatch(raw);
+      final isoMatch = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(raw);
       if (isoMatch != null) {
         return _validatedExpiry(
           int.parse(isoMatch.group(1)!),
@@ -268,9 +268,9 @@ class _OperationsScreenState extends State<OperationsScreen> {
           builder: (dialogContext) => AlertDialog(
             title: const Text('သက်တမ်းကုန်ရက် မမှန်ပါ'),
             content: Text(
-              'ဆေးအမည်: ${invalid['name']}\\n'
-              'Supplier: ${invalid['supplier']}\\n'
-              'Excel ရက်စွဲ: ${invalid['original']}\\n\\n'
+              'ဆေးအမည်: ${invalid['name']}\n'
+              'Supplier: ${invalid['supplier']}\n'
+              'Excel ရက်စွဲ: ${invalid['original']}\n\n'
               'မှန်ကန်သော သက်တမ်းကုန်ရက်ကို ကိုယ်တိုင်ရွေးချယ်ပါ။',
             ),
             actions: [
@@ -783,7 +783,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                 leading: const Icon(Icons.receipt_long_outlined),
                 title: Text((row['category'] ?? 'အမျိုးအစားမသတ်မှတ်').toString()),
                 subtitle: Text('$dateLabel  •  $timeLabel'
-                    '${note.isEmpty ? '' : '\\nမှတ်ချက်: $note'}'),
+                    '${note.isEmpty ? '' : '\nမှတ်ချက်: $note'}'),
                 isThreeLine: note.isNotEmpty,
                 trailing: Text('${amountValue.toStringAsFixed(0)} MMK',
                     style: const TextStyle(fontWeight: FontWeight.w600)),
