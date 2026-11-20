@@ -76,25 +76,31 @@ class _OperationsScreenState extends State<OperationsScreen> {
     _ => 'အစီရင်ခံစာ',
   };
 
+  String? _validatedExpiry(int year, int month, int day) {
+    if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    final date = DateTime(year, month, day);
+    if (date.year != year || date.month != month || date.day != day) return null;
+    return '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+  }
+
   String? expiryText(dynamic value) {
     if (value == null) return null;
     try {
       final dt = (value as dynamic).asDateTimeLocal() as DateTime;
-      return dt.toIso8601String().substring(0, 10);
+      return _validatedExpiry(dt.year, dt.month, dt.day);
     } catch (_) {
-      // Excel dates are sometimes stored as plain serial numbers when a cell
-      // has General/Text formatting instead of a native date style.
+      // Support Excel serial dates and strict dd/mm/yyyy or yyyy-mm-dd text.
       if (value is num) {
         final serial = value.toDouble();
         if (serial > 0 && serial < 100000) {
           final dt = DateTime.utc(1899, 12, 30).add(Duration(milliseconds: (serial * 86400000).round()));
-          return dt.toIso8601String().substring(0, 10);
+          return _validatedExpiry(dt.year, dt.month, dt.day);
         }
       }
       final raw = value.toString().trim();
       if (raw.isEmpty) return null;
-      final iso = DateTime.tryParse(raw);
-      if (iso != null) return iso.toIso8601String().substring(0, 10);
       final parts = raw.split('/');
       if (parts.length == 3) {
         final day = int.tryParse(parts[0]);
@@ -102,15 +108,28 @@ class _OperationsScreenState extends State<OperationsScreen> {
         var year = int.tryParse(parts[2]);
         if (day != null && month != null && year != null) {
           if (year < 100) year += 2000;
-          return '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+          return _validatedExpiry(year, month, day);
         }
       }
+      final isoMatch = RegExp(r'^(\\d{4})-(\\d{1,2})-(\\d{1,2})').firstMatch(raw);
+      if (isoMatch != null) {
+        return _validatedExpiry(
+          int.parse(isoMatch.group(1)!),
+          int.parse(isoMatch.group(2)!),
+          int.parse(isoMatch.group(3)!),
+        );
+      }
+      final iso = DateTime.tryParse(raw);
+      if (iso != null) return _validatedExpiry(iso.year, iso.month, iso.day);
       return null;
     }
   }
 
   double? parseNumber(dynamic value) {
     if (value == null) return null;
+    if (value is FormulaCellValue) {
+      return parseNumber(value.cachedValue);
+    }
     var raw = value.toString().trim();
     const burmese = '၀၁၂၃၄၅၆၇၈၉';
     for (var i = 0; i < burmese.length; i++) {
@@ -145,9 +164,8 @@ class _OperationsScreenState extends State<OperationsScreen> {
       final preparedProducts = workbook.tables['Products'];
       final preparedBatches = workbook.tables['Stock_Batches'];
       final master = workbook.tables['Master_Sheet'];
-      final catalogue = workbook.tables['Sheet1'];
       final knownNames = <String>{};
-      var catalogueOnly = 0;
+      final invalidExpiryRows = <Map<String, Object?>>[];
 
       // Support the normalized preparation workbook produced for this app:
       // Products + Stock_Batches. Keep each stock batch separate and use
@@ -197,64 +215,88 @@ class _OperationsScreenState extends State<OperationsScreen> {
             rows.add(entry.value);
           }
         }
-      } else if (master != null || catalogue != null) {
-        // Original source workbook format.
-        final stockSheet = master ?? catalogue!;
-        final stockSheetName = master != null ? 'Master_Sheet' : 'Sheet1';
+      } else if (master != null) {
+        // Master_Sheet is the approved source of truth. Ignore Sheet1, Sales and Order.
+        final stockSheet = master;
 
-      void addStockRows(Sheet sheet, String sheetName) {
+      void addStockRows(Sheet sheet) {
         for (var rowIndex = 1; rowIndex < sheet.rows.length; rowIndex++) {
           final row = sheet.rows[rowIndex];
-          if (row.length < 12) continue;
-          String cell(int i) => row[i]?.value?.toString().trim() ?? '';
+          if (row.length < 15) continue;
+          String cell(int i) => i < row.length ? row[i]?.value?.toString().trim() ?? '' : '';
           final medicine = cell(1);
           if (medicine.isEmpty) continue;
-          knownNames.add(medicine.replaceAll(RegExp(r'\s+'), ' ').toLowerCase());
           final currentQty = parseNumber(row[6]?.value);
           final openingQty = parseNumber(row[5]?.value);
+          final soldQty = parseNumber(row[4]?.value) ?? 0;
+          final rawExpiry = row[8]?.value;
+          final parsedExpiry = expiryText(rawExpiry);
+          final importIndex = rows.length;
+          if (rawExpiry != null && rawExpiry.toString().trim().isNotEmpty && parsedExpiry == null) {
+            invalidExpiryRows.add({
+              'name': medicine,
+              'supplier': cell(11),
+              'original': rawExpiry.toString(),
+              'import_index': importIndex,
+            });
+          }
           rows.add({
-            'source_key': 'excel:$sheetName:$rowIndex',
+            'source_key': 'excel:Master_Sheet:$rowIndex',
             'name': medicine,
             'cost': parseNumber(row[2]?.value),
             'price': parseNumber(row[3]?.value),
-            // A real zero balance must remain zero; opening stock is only a fallback for blank cells.
-            'qty': currentQty ?? openingQty ?? 0,
-            'expiry': expiryText(row[8]?.value),
+            // Use the formula's cached balance; otherwise derive Opening - Sold.
+            'qty': currentQty ?? (openingQty == null ? 0 : openingQty - soldQty),
+            'expiry': parsedExpiry,
             'min': parseNumber(row[10]?.value) ?? 0,
             'supplier': cell(11).isEmpty ? null : cell(11),
+            'supplier_phone': cell(14).isEmpty ? null : cell(14),
           });
         }
       }
 
-      addStockRows(stockSheet, stockSheetName);
-
-      // Master_Sheet owns stock quantities and batches. Add only catalogue names
-      // missing from it; these rows create products without inventing stock batches.
-      if (master != null && catalogue != null) {
-        for (var rowIndex = 1; rowIndex < catalogue.rows.length; rowIndex++) {
-          final row = catalogue.rows[rowIndex];
-          if (row.length < 2) continue;
-          final medicine = row[1]?.value?.toString().trim() ?? '';
-          if (medicine.isEmpty) continue;
-          final key = medicine.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
-          if (!knownNames.add(key)) continue;
-          rows.add({
-            'source_key': '',
-            'name': medicine,
-            'qty': 0,
-            'min': 0,
-          });
-          catalogueOnly++;
-        }
-      }
+      addStockRows(stockSheet);
       } else {
-        throw Exception('Excel ပုံစံမကိုက်ညီပါ။ Products + Stock_Batches သို့မဟုတ် Master_Sheet / Sheet1 ပါသော .xlsx ဖိုင်ကို ရွေးပါ။');
+        throw Exception('ဒီဖိုင်တွင် Master_Sheet မတွေ့ပါ။ Master_Sheet ပါသော Excel ဖိုင်ကို ရွေးပါ။');
+      }
+
+      // Correct invalid expiry dates manually. Cancelling any one stops the import.
+      for (final invalid in invalidExpiryRows) {
+        if (!mounted) return;
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('သက်တမ်းကုန်ရက် မမှန်ပါ'),
+            content: Text(
+              'ဆေးအမည်: ${invalid['name']}\\n'
+              'Supplier: ${invalid['supplier']}\\n'
+              'Excel ရက်စွဲ: ${invalid['original']}\\n\\n'
+              'မှန်ကန်သော သက်တမ်းကုန်ရက်ကို ကိုယ်တိုင်ရွေးချယ်ပါ။',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Import ပယ်ဖျက်မည်')),
+              FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('ရက်စွဲရွေးမည်')),
+            ],
+          ),
+        );
+        if (accepted != true || !mounted) return;
+        final picked = await showDatePicker(
+          context: context,
+          initialDate: DateTime.now(),
+          firstDate: DateTime(2000),
+          lastDate: DateTime(2100),
+          helpText: 'မှန်ကန်သော သက်တမ်းကုန်ရက် ရွေးပါ',
+        );
+        if (picked == null) return;
+        String two(int n) => n.toString().padLeft(2, '0');
+        rows[invalid['import_index'] as int]['expiry'] =
+            '${picked.year.toString().padLeft(4, '0')}-${two(picked.month)}-${two(picked.day)}';
       }
 
       final count = await DatabaseHelper.instance.importCatalogue(rows);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
-        'Stock Batch $count တန်း၊ Stock မပါသော Catalogue ဆေး $catalogueOnly မျိုး ထည့်သွင်း/စစ်ဆေးပြီးပါပြီ။ ထပ် Import လုပ်လည်း Stock ထပ်မပေါင်းပါ။'
+        'Master_Sheet မှ Stock Batch $count တန်းကို Import ပြီးပါပြီ။ ထပ် Import လုပ်လည်း Stock ထပ်မပေါင်းပါ။'
       )));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Excel Import မအောင်မြင်ပါ: $e')));
