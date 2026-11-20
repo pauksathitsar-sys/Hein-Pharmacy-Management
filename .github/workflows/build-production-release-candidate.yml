@@ -5,6 +5,7 @@ on:
     branches:
       - fix/production-fresh-start-local-reset
       - fix/windows-cloud-sync-production-errors
+      - test/runner-check-2026-11-20
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
