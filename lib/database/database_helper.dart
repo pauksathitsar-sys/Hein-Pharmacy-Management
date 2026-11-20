@@ -1245,4 +1245,39 @@ class DatabaseHelper {
       'stockValue': (stock.first['value'] as num).toDouble(),
     };
   }
+  /// Permanently clears this device's pharmacy business data while preserving
+  /// local login accounts and all device/cloud identity settings.
+  Future<void> resetBusinessData() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      // Child rows first; keep users, sync_state, pharmacy/device identity intact.
+      const tables = [
+        'sale_items',
+        'sales',
+        'purchase_items',
+        'purchase_headers',
+        'stock_movements',
+        'stock_adjustments',
+        'product_barcodes',
+        'batches',
+        'products',
+        'expenses',
+        'suppliers',
+      ];
+      for (final table in tables) {
+        await txn.delete(table);
+      }
+      // Drop stale queued mutations so deleted local records cannot be replayed.
+      await txn.delete('sync_outbox');
+      await txn.delete('sync_conflicts');
+      for (final table in tables) {
+        await txn.rawDelete(
+          "DELETE FROM sqlite_sequence WHERE name = ?",
+          [table],
+        );
+      }
+      // Keep sync_state values (including device identity and pharmacy scope).
+    });
+  }
+
 }
