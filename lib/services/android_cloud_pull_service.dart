@@ -120,10 +120,9 @@ class AndroidCloudPullService {
                     normalized(local[field]) == normalized(remote[field]));
                 final queuedWrites = await txn.query(
                   'sync_outbox',
-                  columns: ['id'],
-                  where: 'entity_uuid = ? AND status IN (?, ?, ?, ?)',
-                  whereArgs: [cloudId, 'pending', 'failed', 'in_progress', 'conflict'],
-                  limit: 1,
+                  columns: ['id', 'operation', 'payload', 'status'],
+                  where: 'entity_type = ? AND entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                  whereArgs: [table, cloudId, 'pending', 'failed', 'in_progress', 'conflict'],
                 );
                 final localVersion =
                     (local['sync_version'] as num?)?.toInt() ?? 1;
@@ -131,7 +130,49 @@ class AndroidCloudPullService {
                     (remote['version'] as num?)?.toInt() ?? 1;
                 final versionMatches =
                     table == 'suppliers' || localVersion == remoteVersion;
-                if (exactMatch && versionMatches && queuedWrites.isEmpty) {
+
+                // Excel re-imports and older app versions may have queued an
+                // unchanged row. A queue entry is safe to acknowledge only if
+                // every outstanding operation is an upsert whose stored
+                // business fields exactly match both Local and Cloud. Never
+                // auto-ack an in-progress write or a queued delete.
+                var queuedSnapshotMatches = queuedWrites.isNotEmpty;
+                for (final queued in queuedWrites) {
+                  if (queued['status'] == 'in_progress' ||
+                      queued['operation'] != 'upsert') {
+                    queuedSnapshotMatches = false;
+                    break;
+                  }
+                  try {
+                    final payload = Map<String, dynamic>.from(
+                      jsonDecode((queued['payload'] ?? '').toString()) as Map,
+                    );
+                    final matches = fields.every((field) =>
+                        normalized(payload[field]) == normalized(remote[field]));
+                    if (!matches) {
+                      queuedSnapshotMatches = false;
+                      break;
+                    }
+                  } catch (_) {
+                    queuedSnapshotMatches = false;
+                    break;
+                  }
+                }
+
+                if (exactMatch &&
+                    ((versionMatches && queuedWrites.isEmpty) ||
+                        queuedSnapshotMatches)) {
+                  if (queuedSnapshotMatches) {
+                    final queuedIds = queuedWrites
+                        .map((row) => (row['id'] as num).toInt())
+                        .toList();
+                    final placeholders =
+                        List.filled(queuedIds.length, '?').join(',');
+                    await txn.rawUpdate(
+                      "UPDATE sync_outbox SET status = 'synced', last_error = NULL WHERE id IN ($placeholders)",
+                      queuedIds,
+                    );
+                  }
                   await txn.update(table, {
                     'sync_status': 'synced',
                     'sync_version': remoteVersion,
