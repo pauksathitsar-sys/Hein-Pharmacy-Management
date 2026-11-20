@@ -656,7 +656,7 @@ class DatabaseHelper {
       for (final row in rows) {
         final name = (row['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
-        final key = name.toLowerCase();
+        final key = name.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
         final existing = await txn.query(
           'products', where: 'name_key=?', whereArgs: [key], limit: 1,
         );
@@ -681,19 +681,29 @@ class DatabaseHelper {
         }
 
         final supplierName = (row['supplier'] ?? '').toString().trim();
+        final supplierPhone = (row['supplier_phone'] ?? '').toString().trim();
         if (supplierName.isNotEmpty) {
-          await txn.insert('suppliers', {'name': supplierName},
-              conflictAlgorithm: ConflictAlgorithm.ignore);
+          await txn.insert('suppliers', {
+            'name': supplierName,
+            'phone': supplierPhone.isEmpty ? null : supplierPhone,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
           final supplierRows = await txn.query(
             'suppliers',
-            columns: ['id'],
+            columns: ['id', 'phone'],
             where: 'LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL',
             whereArgs: [supplierName],
             limit: 1,
           );
           if (supplierRows.isNotEmpty) {
             final supplierId = (supplierRows.first['id'] as num).toInt();
-            if (queuedSuppliers.add(supplierId)) {
+            final oldPhone = (supplierRows.first['phone'] ?? '').toString().trim();
+            var phoneChanged = false;
+            if (supplierPhone.isNotEmpty && supplierPhone != oldPhone) {
+              await txn.update('suppliers', {'phone': supplierPhone},
+                  where: 'id=?', whereArgs: [supplierId]);
+              phoneChanged = true;
+            }
+            if (queuedSuppliers.add(supplierId) || phoneChanged) {
               await _queueSyncRow(txn, 'suppliers', supplierId);
             }
           }
