@@ -274,8 +274,6 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
             Card(
               child: ListTile(
-            Card(
-              child: ListTile(
                 leading: const Icon(Icons.cloud_upload_outlined),
                 title: const Text('မူရင်း Excel ကို Cloud Template တင်ရန်'),
                 subtitle: const Text('မူရင်း .xlsx ဖိုင်ကို တစ်ကြိမ်ရွေးပြီး Cloud ထဲ သိမ်းပါ (Owner)'),
@@ -292,6 +290,8 @@ class _BackupScreenState extends State<BackupScreen> {
                 onTap: busy ? null : exportCloudExcel,
               ),
             ),
+            Card(
+              child: ListTile(
                 leading: const Icon(Icons.restore_page_outlined),
                 title: const Text('Backup ပြန်ထည့်ရန်'),
                 subtitle: const Text('JSON Backup ဖိုင်မှ ဒေတာပြန်ယူပါ'),
