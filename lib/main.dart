@@ -15,6 +15,7 @@ import 'screens/cloud_sync_status_screen.dart';
 import 'screens/cloud_mismatch_repair_screen.dart';
 import 'screens/about_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/patient_management_screen.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabasePublishableKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -182,7 +183,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                                 ? const CloudSyncStatusScreen()
                                 : route == 'Settings'
                                     ? const SettingsScreen()
-                                    : OperationsScreen(mode: route),
+                                    : route == 'Patient Management'
+                                        ? const PatientManagementScreen()
+                                        : OperationsScreen(mode: route),
       ),
     );
     if (mounted && changed == true) setState(() {});
@@ -275,6 +278,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('အစီရင်ခံစာ', 'Reports'), Icons.query_stats_rounded, 'Reports'),
                   _menuTile(t('အသုံးစရိတ်', 'Expenses'), Icons.account_balance_wallet_outlined, 'Expenses'),
                   _menuTile(t('ကုန်ပေးသွင်းသူ', 'Suppliers'), Icons.local_shipping_outlined, 'Suppliers'),
+                  _menuTile(t('လူနာမှတ်တမ်း', 'Patient Records'), Icons.personal_injury_outlined, 'Patient Management'),
                   _menuTile(t('Stock ချိန်ညှိရန်', 'Stock Adjustment'), Icons.tune, 'Stock Adjustment'),
                   _menuTile(t('Data မကိုက်ညီမှု ပြင်ရန်', 'Repair Data Mismatch'), Icons.rule_folder_outlined, 'Data Mismatch Repair'),
                   _menuTile(t('Backup / Restore', 'Backup / Restore'), Icons.backup_outlined, 'Backup'),
