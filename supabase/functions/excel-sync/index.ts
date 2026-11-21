@@ -144,9 +144,11 @@ Deno.serve(async (req) => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await template.arrayBuffer());
     wb.calcProperties = { calcMode: "auto", fullCalcOnLoad: true, forceFullCalc: true };
-    const master = wb.getWorksheet("Master_Sheet");
-    const saleWs = wb.getWorksheet("Sales");
-    if (!master || !saleWs) throw new Error("Template must contain Master_Sheet and Sales");
+    const requiredSheets = ["Master_Sheet", "Sales", "Order", "Sheet1"];
+    const missingSheets = requiredSheets.filter(name => !wb.getWorksheet(name));
+    if (missingSheets.length) throw new Error("Template missing required original sheets: " + missingSheets.join(", "));
+    const master = wb.getWorksheet("Master_Sheet")!;
+    const saleWs = wb.getWorksheet("Sales")!;
     const masterRows = new Map<string, number>();
     for (let r = 2; r <= master.rowCount; r++) {
       const key = normalize(master.getCell(r, 2).value);
