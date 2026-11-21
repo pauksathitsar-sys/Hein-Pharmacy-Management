@@ -223,6 +223,20 @@ Deno.serve(async (req) => {
       })(),
       allRows(admin, "monthly_closings", "id,period_start,period_end,closed_at,status,summary,export_version,reopen_reason", pharmacyId),
     ]);
+    // Patient data is sensitive: include it only for an explicitly signed-in pharmacy owner.
+    // Scheduled exports and staff exports intentionally omit all patient information.
+    const canExportPatientRecords = !isScheduled && member?.role === "owner";
+    let patientRecords: any[] = [];
+    let patientVisits: any[] = [];
+    let patientMedications: any[] = [];
+    if (canExportPatientRecords) {
+      [patientRecords, patientVisits, patientMedications] = await Promise.all([
+        allRows(admin, "patients", "id,patient_code,full_name,age,date_of_birth,gender,phone,address,general_note,consent_recorded,created_at", pharmacyId),
+        allRows(admin, "patient_visits", "id,patient_id,visit_date,symptoms_or_request,doctor_instructions,general_note", pharmacyId),
+        allRows(admin, "patient_medications", "id,patient_id,visit_id,medicine_name,quantity,dosage,instructions,created_at", pharmacyId),
+      ]);
+      patientRecords = patientRecords.filter((p: any) => !p.archived_at);
+    }
     const activeExpenses = expenses.filter((e: any) => !e.deleted_at);
     const { data: pharmacyInfo, error: pharmacyInfoError } = await admin.from("pharmacies")
       .select("name,timezone,created_at").eq("id", pharmacyId).single();
@@ -545,6 +559,39 @@ Deno.serve(async (req) => {
     [30,20,40,42,18,18].forEach((w: number,i: number)=>supplierWs.getColumn(i+1).width=w);
     applyMyanmarFont(supplierWs,6);
 
+    if (canExportPatientRecords) {
+      const patientById = new Map(patientRecords.map((p: any) => [p.id, p]));
+      const patientWs = ensureSheet(wb, "Patient_Records", ["Patient ID","Patient Code","Name","Age","Date of Birth","Gender","Phone","Address","General Note","Consent Recorded","Registered"]);
+      if (patientWs.rowCount > 1) patientWs.spliceRows(2, patientWs.rowCount - 1);
+      for (const p of patientRecords) {
+        patientWs.addRow([p.id,p.patient_code,p.full_name,p.age ?? "",excelDate(p.date_of_birth),p.gender ?? "",p.phone ?? "",p.address ?? "",p.general_note ?? "",p.consent_recorded ? "Yes" : "No",p.created_at]);
+      }
+      patientWs.getColumn(5).numFmt = "dd/mm/yyyy";
+      patientWs.getColumn(11).numFmt = "dd/mm/yyyy hh:mm";
+      [38,18,30,10,16,18,20,38,42,18,22].forEach((w: number,i: number)=>patientWs.getColumn(i+1).width=w);
+      applyMyanmarFont(patientWs,11);
+
+      const visitWs = ensureSheet(wb, "Patient_Visits", ["Patient Code","Patient Name","Visit Date","Patient Report / Request","Doctor Instructions","General Note"]);
+      if (visitWs.rowCount > 1) visitWs.spliceRows(2, visitWs.rowCount - 1);
+      for (const v of patientVisits) {
+        const p: any = patientById.get(v.patient_id);
+        visitWs.addRow([p?.patient_code ?? "",p?.full_name ?? "",v.visit_date,v.symptoms_or_request ?? "",v.doctor_instructions ?? "",v.general_note ?? ""]);
+      }
+      visitWs.getColumn(3).numFmt = "dd/mm/yyyy hh:mm";
+      [18,30,22,48,48,42].forEach((w: number,i: number)=>visitWs.getColumn(i+1).width=w);
+      applyMyanmarFont(visitWs,6);
+
+      const medicationWs = ensureSheet(wb, "Patient_Medications", ["Patient Code","Patient Name","Date","Medicine Name","Quantity","Dosage","Instructions"]);
+      if (medicationWs.rowCount > 1) medicationWs.spliceRows(2, medicationWs.rowCount - 1);
+      for (const m of patientMedications) {
+        const p: any = patientById.get(m.patient_id);
+        medicationWs.addRow([p?.patient_code ?? "",p?.full_name ?? "",m.created_at,m.medicine_name,m.quantity ?? "",m.dosage ?? "",m.instructions ?? ""]);
+      }
+      medicationWs.getColumn(3).numFmt = "dd/mm/yyyy hh:mm";
+      [18,30,22,34,14,32,44].forEach((w: number,i: number)=>medicationWs.getColumn(i+1).width=w);
+      applyMyanmarFont(medicationWs,7);
+    }
+
     const movementWs = ensureSheet(wb, "Stock_Movements", ["Date","Product","Batch ID","Movement Type","Quantity","Device","Operation ID"]);
     if (movementWs.rowCount > 1) movementWs.spliceRows(2, movementWs.rowCount - 1);
     for (const m of stockMovements) {
@@ -607,6 +654,7 @@ Deno.serve(async (req) => {
       ["Expenses","Included","Expenses table exported"],
       ["Profit and Loss","Included","Daily summary and per-sale-item profit detail exported"],
       ["Customers","Not available","No customer table or customer reference on sales in the current database"],
+      ["Patient Records",canExportPatientRecords ? "Included" : "Excluded",canExportPatientRecords ? "Owner-authorized patient records exported to separate sheets" : "Patient data excluded from staff and scheduled exports"],
       ["App Settings","Partial","Pharmacy name and timezone exported; credentials and secrets excluded"],
       ["Activity Log","Included","Sync operation metadata exported without response payloads"]
     ]);
