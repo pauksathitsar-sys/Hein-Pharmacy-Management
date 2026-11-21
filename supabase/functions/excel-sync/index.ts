@@ -40,11 +40,10 @@ function writeFormula(cell: any, formula: string) { cell.value = { formula }; }
 function excelDate(dateText: string | null) {
   if (!dateText) return null;
   const [y, m, d] = dateText.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
 }
 function expiryStatus(dateText: string | null) {
   if (!dateText) return "";
-  // Compare expiry dates using Myanmar local calendar day (UTC+06:30), not the server UTC day.
   const todayMyanmar = new Date(Date.now() + 390 * 60 * 1000);
   const exp = excelDate(dateText)!;
   const days = Math.floor((Date.UTC(exp.getUTCFullYear(), exp.getUTCMonth(), exp.getUTCDate()) -
@@ -159,13 +158,18 @@ Deno.serve(async (req) => {
       if (key) masterRows.set(key, r);
     }
     const today = new Date();
+    master.getCell(1, 16).value = "Barcode";
+    master.getColumn(9).width = 16;
+    master.getColumn(9).numFmt = "dd/mm/yyyy";
+    master.getColumn(16).width = 22;
+    master.getColumn(16).numFmt = "@";
     for (const p of activeProducts) {
       let row = masterRows.get(normalize(p.name));
       if (!row) {
         row = 2;
         while (row <= master.rowCount && normalize(master.getCell(row, 2).value)) row++;
         if (row > master.rowCount) row = master.rowCount + 1;
-        copyRowStyle(master, Math.max(2, row - 1), row, 15);
+        copyRowStyle(master, Math.max(2, row - 1), row, 16);
         master.getCell(row, 8).value = { formula: "IF(G" + row + "<K" + row + ",\"⚠️ ဆေးဝယ်ရန်\",IF(G" + row + "=K" + row + ",\"🟡 ကွက်တိ\",\"✅ အဆင်ပြေ\"))" };
         master.getCell(row, 10).value = { formula: "IF(I" + row + "=\"\",\"\",IF(I" + row + "<TODAY(),\"❌ EXPIRED\",IF(I" + row + "<=TODAY()+90,\"⚠️ EXPIRING SOON\",\"✅ OK\")))" };
         master.getCell(row, 14).value = { formula: "G" + row + "-K" + row };
@@ -181,20 +185,32 @@ Deno.serve(async (req) => {
       if (latest?.buying_cost != null) master.getCell(row, 3).value = Number(latest.buying_cost);
       if (latest?.selling_price != null) master.getCell(row, 4).value = Number(latest.selling_price);
       master.getCell(row, 7).value = qty;
-      master.getCell(row, 9).value = excelDate(expiryBatch?.expiry_date ?? null);
+      const expiryCell = master.getCell(row, 9);
+      expiryCell.value = excelDate(expiryBatch?.expiry_date ?? null);
+      expiryCell.numFmt = "dd/mm/yyyy";
       master.getCell(row, 11).value = Number(p.min_stock ?? 0);
       master.getCell(row, 12).value = supplier?.name ?? latest?.supplier_name_snapshot ?? "";
       master.getCell(row, 15).value = supplier?.phone ?? "";
+      const barcodeCell = master.getCell(row, 16);
+      barcodeCell.value = p.barcode == null ? "" : String(p.barcode);
+      barcodeCell.numFmt = "@";
       // Preserve the user's ရောင်း (E), Opening Stock (F), Remark (M), and formula cells H/J/N.
     }
     const masterTable = master.getTable("Table2");
     if (masterTable) { masterTable.ref = "A1:O" + master.rowCount; masterTable.commit(); }
     const mirror = wb.getWorksheet("Sheet1");
     if (mirror) {
+      mirror.getCell(1, 16).value = "Barcode";
+      mirror.getColumn(9).width = 16;
+      mirror.getColumn(9).numFmt = "dd/mm/yyyy";
+      mirror.getColumn(16).width = 22;
+      mirror.getColumn(16).numFmt = "@";
       for (const p of activeProducts) {
         const row = masterRows.get(normalize(p.name));
         if (!row) continue;
-        for (const c of [1,2,3,4,7,9,11,12,15]) mirror.getCell(row,c).value = master.getCell(row,c).value;
+        for (const c of [1,2,3,4,7,9,11,12,15,16]) mirror.getCell(row,c).value = master.getCell(row,c).value;
+        mirror.getCell(row,9).numFmt = "dd/mm/yyyy";
+        mirror.getCell(row,16).numFmt = "@";
       }
     }
     const mirrorTable = mirror?.getTable("Table24");
@@ -223,10 +239,13 @@ Deno.serve(async (req) => {
 
     const batchWs = ensureSheet(wb, "Batch_Details", ["Product ID","Product Name","Batch ID","Batch Qty","Buying Cost","Sale Price","Expiry Date","Expiry Status","Supplier","Supplier Phone","Last Updated"]);
     if (batchWs.rowCount > 1) batchWs.spliceRows(2, batchWs.rowCount - 1);
+    batchWs.getColumn(7).width = 16;
+    batchWs.getColumn(7).numFmt = "dd/mm/yyyy";
     for (const b of activeBatches) {
       const p: any = productById.get(b.product_id); if (!p) continue;
       const s: any = supplierById.get(b.supplier_id);
-      batchWs.addRow([p.id,p.name,b.id,Number(b.qty),b.buying_cost == null ? null : Number(b.buying_cost),b.selling_price == null ? null : Number(b.selling_price),excelDate(b.expiry_date),expiryStatus(b.expiry_date),s?.name ?? b.supplier_name_snapshot ?? "",s?.phone ?? "",b.updated_at]);
+      const row = batchWs.addRow([p.id,p.name,b.id,Number(b.qty),b.buying_cost == null ? null : Number(b.buying_cost),b.selling_price == null ? null : Number(b.selling_price),excelDate(b.expiry_date),expiryStatus(b.expiry_date),s?.name ?? b.supplier_name_snapshot ?? "",s?.phone ?? "",b.updated_at]);
+      row.getCell(7).numFmt = "dd/mm/yyyy";
     }
     const purchaseWs = ensureSheet(wb, "Purchase_Details", ["Purchase Date","Purchase ID","Supplier","Product Name","Batch ID","Quantity","Unit Cost","Line Total"]);
     if (purchaseWs.rowCount > 1) purchaseWs.spliceRows(2, purchaseWs.rowCount - 1);
@@ -254,10 +273,9 @@ Deno.serve(async (req) => {
     const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
     const hash = await sha256(bytes);
     const now = new Date();
-    // Export version/date must follow the pharmacy operating day in Myanmar (Asia/Yangon, UTC+06:30).
     const myanmarNow = new Date(now.getTime() + 390 * 60 * 1000);
     const day = myanmarNow.toISOString().slice(0,10);
-    const timestamp = now.toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
+    const timestamp = now.toISOString().replace(/[-:]/g,"").replace(/\\.\\d{3}Z$/,"Z");
     const path = `${pharmacyId}/exports/Hein_Pharmacy_${timestamp}.xlsx`;
     const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, bytes, { contentType: MIME, upsert: false });
     if (uploadError) throw uploadError;
