@@ -68,6 +68,8 @@ async function sha256(bytes: Uint8Array) {
 }
 
 Deno.serve(async (req) => {
+  let auditRunId: string | null = null;
+  let auditAdmin: any = null;
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST required" }, 405);
   try {
@@ -75,6 +77,7 @@ Deno.serve(async (req) => {
     const anon = Deno.env.get("SUPABASE_ANON_KEY")!;
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+    auditAdmin = admin;
     const authHeader = req.headers.get("Authorization") ?? "";
     const isScheduled = req.headers.get("x-excel-cron-secret") === Deno.env.get("EXCEL_SYNC_CRON_SECRET")
       && !!Deno.env.get("EXCEL_SYNC_CRON_SECRET");
@@ -264,6 +267,7 @@ Deno.serve(async (req) => {
       file_sha256:hash, created_by:userId,
     }).select("id").single();
     if (logError || !run) throw logError ?? new Error("Could not create export audit row");
+    auditRunId = run.id;
     const { error: latestError } = await admin.storage.from(BUCKET).upload(`${pharmacyId}/latest.xlsx`,bytes,{contentType:MIME,upsert:true});
     if (latestError) throw latestError;
     const { error: completeError } = await admin.from("excel_export_runs")
@@ -272,6 +276,12 @@ Deno.serve(async (req) => {
     return json({ success:true, path, latest_path:`${pharmacyId}/latest.xlsx`, sha256:hash, products:activeProducts.length, sales:saleLines.length, purchases:purchaseItems.length, batches:activeBatches.length });
   } catch (error) {
     console.error("excel-sync failure", error);
+    if (auditRunId && auditAdmin) {
+      const message = error instanceof Error ? error.message : "Excel export failed";
+      await auditAdmin.from("excel_export_runs")
+        .update({ status: "failed", error_message: message.slice(0, 2000) })
+        .eq("id", auditRunId);
+    }
     return json({ error: error instanceof Error ? error.message : "Excel export failed" }, 500);
   }
 });
