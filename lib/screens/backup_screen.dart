@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../database/database_helper.dart';
+import '../services/excel_cloud_sync_service.dart';
 
 class BackupScreen extends StatefulWidget {
   const BackupScreen({super.key});
@@ -118,6 +119,59 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
+
+  Future<void> uploadCloudTemplate() async {
+    if (busy) return;
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['xlsx'],
+      withData: true,
+    );
+    if (picked == null || picked.files.single.bytes == null) return;
+    setState(() => busy = true);
+    try {
+      await ExcelCloudSyncService().uploadTemplate(picked.files.single.bytes!);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('မူရင်း Excel ကို Cloud Template အဖြစ် သိမ်းပြီးပါပြီ')),
+      );
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cloud Template တင်မရပါ: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> exportCloudExcel() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final service = ExcelCloudSyncService();
+      await service.generate();
+      final bytes = await service.downloadLatest();
+      final stamp = DateTime.now().toIso8601String().substring(0, 10);
+      final saved = await FilePicker.platform.saveFile(
+        dialogTitle: 'Cloud Excel ဖိုင် သိမ်းရန်',
+        fileName: 'Hein_Pharmacy_Cloud_$stamp.xlsx',
+        bytes: Uint8List.fromList(bytes),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(saved == null
+            ? 'Cloud Excel ထုတ်ပြီးပါပြီ။ သိမ်းဆည်းခြင်း ပယ်ဖျက်လိုက်သည်'
+            : 'Cloud Excel ဖိုင်ကို သိမ်းပြီးပါပြီ'),
+      ));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cloud Excel ထုတ်မရပါ: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> restoreBackup() async {
     if (busy) return;
     final picked = await FilePicker.platform.pickFiles(
@@ -220,6 +274,24 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
             Card(
               child: ListTile(
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.cloud_upload_outlined),
+                title: const Text('မူရင်း Excel ကို Cloud Template တင်ရန်'),
+                subtitle: const Text('မူရင်း .xlsx ဖိုင်ကို တစ်ကြိမ်ရွေးပြီး Cloud ထဲ သိမ်းပါ (Owner)'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy ? null : uploadCloudTemplate,
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.cloud_download_outlined),
+                title: const Text('Cloud Excel Update / Download'),
+                subtitle: const Text('App ထဲက Cloud Data ဖြင့် Excel အသစ်ထုတ်ပြီး သိမ်းပါ'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy ? null : exportCloudExcel,
+              ),
+            ),
                 leading: const Icon(Icons.restore_page_outlined),
                 title: const Text('Backup ပြန်ထည့်ရန်'),
                 subtitle: const Text('JSON Backup ဖိုင်မှ ဒေတာပြန်ယူပါ'),
