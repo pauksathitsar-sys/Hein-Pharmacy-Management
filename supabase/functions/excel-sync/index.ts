@@ -18,7 +18,7 @@ const normalize = (v: unknown) => String(v ?? "").trim().toLocaleLowerCase();
 async function allRows(client: any, table: string, select: string, pharmacyId: string, extra = "") {
   const rows: any[] = [];
   for (let from = 0; ; from += 1000) {
-    let q = client.from(table).select(select).eq("pharmacy_id", pharmacyId);
+    let q = client.from(table).select(select).eq("pharmacy_id", pharmacyId).order("id", { ascending: true });
     if (extra) q = q.or(extra);
     const { data, error } = await q.range(from, from + 999);
     if (error) throw new Error(table + ": " + error.message);
@@ -143,6 +143,7 @@ Deno.serve(async (req) => {
     const salesById = new Map(sales.filter((s: any) => !s.deleted_at && s.sync_state !== "rejected").map((s: any) => [s.id, s]));
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await template.arrayBuffer());
+    wb.calcProperties = { calcMode: "auto", fullCalcOnLoad: true, forceFullCalc: true };
     const master = wb.getWorksheet("Master_Sheet");
     const saleWs = wb.getWorksheet("Sales");
     if (!master || !saleWs) throw new Error("Template must contain Master_Sheet and Sales");
