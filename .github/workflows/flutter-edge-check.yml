@@ -1,0 +1,40 @@
+name: Flutter and Edge Function checks
+
+on:
+  pull_request:
+    branches:
+      - fix/windows-cloud-sync-production-errors
+  push:
+    branches:
+      - feature/daily-excel-cloud-sync
+
+permissions:
+  contents: read
+
+jobs:
+  flutter:
+    name: Flutter analyze and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze --no-pub
+      - name: Run tests
+        run: flutter test --no-pub
+
+  edge-function:
+    name: Deno type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check Excel sync function
+        run: deno check supabase/functions/excel-sync/index.ts
