@@ -126,7 +126,7 @@ Deno.serve(async (req) => {
       allRows(admin, "products", "id,name,barcode,min_stock,deleted_at", pharmacyId),
       allRows(admin, "batches", "id,product_id,qty,buying_cost,selling_price,expiry_date,supplier_id,supplier_name_snapshot,updated_at,deleted_at", pharmacyId),
       allRows(admin, "suppliers", "id,name,phone", pharmacyId),
-      allRows(admin, "sales", "id,created_at,receipt_number,total,deleted_at,sync_state", pharmacyId),
+      allRows(admin, "sales", "id,created_at,receipt_number,total,sync_state", pharmacyId),
       allRows(admin, "sale_items", "id,sale_id,product_id,batch_id,qty,unit_price,unit_cost,created_at", pharmacyId),
       allRows(admin, "purchase_headers", "id,created_at,supplier_id,supplier_name_snapshot,total,deleted_at", pharmacyId),
       allRows(admin, "purchase_items", "id,purchase_id,product_id,batch_id,qty,cost,created_at", pharmacyId),
@@ -140,7 +140,7 @@ Deno.serve(async (req) => {
       const list = batchesByProduct.get(b.product_id) ?? [];
       list.push(b); batchesByProduct.set(b.product_id, list);
     }
-    const salesById = new Map(sales.filter((s: any) => !s.deleted_at && s.sync_state !== "rejected").map((s: any) => [s.id, s]));
+    const salesById = new Map(sales.filter((s: any) => s.sync_state !== "rejected").map((s: any) => [s.id, s]));
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await template.arrayBuffer());
     wb.calcProperties = { calcMode: "auto", fullCalcOnLoad: true, forceFullCalc: true };
