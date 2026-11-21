@@ -147,7 +147,7 @@ Deno.serve(async (req) => {
     const salesById = new Map(sales.filter((s: any) => s.sync_state !== "rejected").map((s: any) => [s.id, s]));
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await template.arrayBuffer());
-    wb.calcProperties = { fullCalcOnLoad: true, forceFullCalc: true };
+    wb.calcProperties = { fullCalcOnLoad: true };
     const requiredSheets = ["Master_Sheet", "Sales", "Order", "Sheet1"];
     const missingSheets = requiredSheets.filter(name => !wb.getWorksheet(name));
     if (missingSheets.length) throw new Error("Template missing required original sheets: " + missingSheets.join(", "));
