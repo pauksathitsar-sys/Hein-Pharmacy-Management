@@ -231,7 +231,7 @@ Deno.serve(async (req) => {
     let patientMedications: any[] = [];
     if (canExportPatientRecords) {
       [patientRecords, patientVisits, patientMedications] = await Promise.all([
-        allRows(admin, "patients", "id,patient_code,full_name,age,date_of_birth,gender,phone,address,general_note,consent_recorded,created_at", pharmacyId),
+        allRows(admin, "patients", "id,patient_code,full_name,age,date_of_birth,gender,phone,address,general_note,consent_recorded,created_at,archived_at", pharmacyId),
         allRows(admin, "patient_visits", "id,patient_id,visit_date,symptoms_or_request,doctor_instructions,general_note", pharmacyId),
         allRows(admin, "patient_medications", "id,patient_id,visit_id,medicine_name,quantity,dosage,instructions,created_at", pharmacyId),
       ]);
