@@ -152,6 +152,15 @@ Deno.serve(async (req) => {
     if (missingSheets.length) throw new Error("Template missing required original sheets: " + missingSheets.join(", "));
     const master = wb.getWorksheet("Master_Sheet")!;
     const saleWs = wb.getWorksheet("Sales")!;
+    // Materialize imported shared formulas before updating stock cells; otherwise
+    // ExcelJS can leave cloned formulas without a master when G cells are replaced.
+    for (let r = 2; r <= master.rowCount; r++) {
+      const cell = master.getCell(r, 7);
+      if (cell.value && typeof cell.value === "object" &&
+          ("formula" in cell.value || "sharedFormula" in cell.value)) {
+        cell.value = { formula: `F${r}-E${r}` };
+      }
+    }
     const masterRows = new Map<string, number>();
     for (let r = 2; r <= master.rowCount; r++) {
       const key = normalize(master.getCell(r, 2).value);
@@ -159,7 +168,7 @@ Deno.serve(async (req) => {
     }
     const today = new Date();
     master.getCell(1, 16).value = "Barcode";
-    master.getColumn(9).width = 16;
+    master.getColumn(9).width = 20;
     master.getColumn(9).numFmt = "dd/mm/yyyy";
     master.getColumn(16).width = 22;
     master.getColumn(16).numFmt = "@";
@@ -196,12 +205,10 @@ Deno.serve(async (req) => {
       barcodeCell.numFmt = "@";
       // Preserve the user's ရောင်း (E), Opening Stock (F), Remark (M), and formula cells H/J/N.
     }
-    const masterTable = master.getTable("Table2");
-    if (masterTable) { masterTable.ref = "A1:O" + master.rowCount; masterTable.commit(); }
     const mirror = wb.getWorksheet("Sheet1");
     if (mirror) {
       mirror.getCell(1, 16).value = "Barcode";
-      mirror.getColumn(9).width = 16;
+      mirror.getColumn(9).width = 20;
       mirror.getColumn(9).numFmt = "dd/mm/yyyy";
       mirror.getColumn(16).width = 22;
       mirror.getColumn(16).numFmt = "@";
@@ -213,8 +220,6 @@ Deno.serve(async (req) => {
         mirror.getCell(row,16).numFmt = "@";
       }
     }
-    const mirrorTable = mirror?.getTable("Table24");
-    if (mirrorTable && mirror) { mirrorTable.ref = "A1:P" + mirror.rowCount; mirrorTable.commit(); }
     // Preserve the original Sales rows but repair only the owner-approved B/D formulas.
     for (let r = 2; r <= saleWs.rowCount; r++) {
       writeFormula(saleWs.getCell(r, 2), `IFERROR(INDEX(Master_Sheet!$A:$A,MATCH(A${r},Master_Sheet!$B:$B,0)),"မတွေ့ပါ")`);
@@ -234,12 +239,10 @@ Deno.serve(async (req) => {
       writeFormula(saleWs.getCell(saleRow,5), `C${saleRow}*D${saleRow}`);
       saleRow++;
     }
-    const table = saleWs.getTable("Table1");
-    if (table && saleRow > 2) { table.ref = `A1:E${saleRow-1}`; table.commit(); }
 
     const batchWs = ensureSheet(wb, "Batch_Details", ["Product ID","Product Name","Batch ID","Batch Qty","Buying Cost","Sale Price","Expiry Date","Expiry Status","Supplier","Supplier Phone","Last Updated"]);
     if (batchWs.rowCount > 1) batchWs.spliceRows(2, batchWs.rowCount - 1);
-    batchWs.getColumn(7).width = 16;
+    batchWs.getColumn(7).width = 20;
     batchWs.getColumn(7).numFmt = "dd/mm/yyyy";
     for (const b of activeBatches) {
       const p: any = productById.get(b.product_id); if (!p) continue;
