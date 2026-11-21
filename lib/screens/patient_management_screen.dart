@@ -291,6 +291,95 @@ class _PatientDetailScreenState extends State<PatientDetailScreen> {
   @override
   void initState() { super.initState(); _load(); }
 
+  Future<void> _linkSale() async {
+    try {
+      final rows = await _client.from('sales')
+          .select('id, receipt_number, created_at, total')
+          .eq('pharmacy_id', widget.pharmacyId)
+          .order('created_at', ascending: false)
+          .limit(100);
+      final sales = List<Map<String, dynamic>>.from(rows);
+      if (sales.isEmpty) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ချိတ်ဆက်ရန် အရောင်းဘောင်ချာ မရှိပါ')));
+        return;
+      }
+      String? selected;
+      final saleId = await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('အရောင်းဘောင်ချာ ချိတ်ဆက်ရန်'),
+          content: SizedBox(
+            width: 460,
+            child: DropdownButtonFormField<String>(
+              value: selected,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'ဘောင်ချာရွေးပါ'),
+              items: sales.map((sale) => DropdownMenuItem<String>(
+                value: sale['id'].toString(),
+                child: Text(
+                  '${sale['receipt_number'] ?? 'Receipt'} • ${sale['created_at'].toString().replaceFirst('T', ' ').split('.').first} • ${sale['total'] ?? 0} MMK',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              )).toList(),
+              onChanged: (value) => setDialog(() => selected = value),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('မလုပ်တော့ပါ')),
+            FilledButton(onPressed: selected == null ? null : () => Navigator.pop(ctx, selected), child: const Text('ချိတ်ဆက်မည်')),
+          ],
+        )),
+      );
+      if (saleId == null) return;
+      final duplicate = await _client.from('patient_visits')
+          .select('id')
+          .eq('pharmacy_id', widget.pharmacyId)
+          .eq('patient_id', widget.patient['id'])
+          .eq('sale_id', saleId)
+          .maybeSingle();
+      if (duplicate != null) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ဒီဘောင်ချာကို ချိတ်ဆက်ပြီးသား ဖြစ်ပါတယ်')));
+        return;
+      }
+      final sale = sales.firstWhere((row) => row['id'].toString() == saleId);
+      final visit = await _client.from('patient_visits').insert({
+        'pharmacy_id': widget.pharmacyId,
+        'patient_id': widget.patient['id'],
+        'sale_id': saleId,
+        'visit_date': sale['created_at'],
+        'general_note': 'Sales receipt: ${sale['receipt_number'] ?? saleId}',
+        'created_by': _client.auth.currentUser?.id,
+      }).select('id').single();
+      final items = await _client.from('sale_items')
+          .select('product_id, qty, unit_price')
+          .eq('pharmacy_id', widget.pharmacyId)
+          .eq('sale_id', saleId);
+      final ids = items.map((item) => item['product_id'].toString()).toSet().toList();
+      if (ids.isNotEmpty) {
+        final products = await _client.from('products')
+            .select('id, name')
+            .eq('pharmacy_id', widget.pharmacyId)
+            .inFilter('id', ids);
+        final names = {for (final p in products) p['id'].toString(): p['name'].toString()};
+        final medicationRows = items.map((item) => {
+          'pharmacy_id': widget.pharmacyId,
+          'patient_id': widget.patient['id'],
+          'visit_id': visit['id'],
+          'product_id': item['product_id'],
+          'medicine_name': names[item['product_id'].toString()] ?? 'Unknown medicine',
+          'quantity': item['qty'],
+          'instructions': 'အရောင်းဘောင်ချာ ${sale['receipt_number'] ?? saleId}',
+          'created_by': _client.auth.currentUser?.id,
+        }).toList();
+        await _client.from('patient_medications').insert(medicationRows);
+      }
+      await _load();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('အရောင်းဘောင်ချာနှင့် ဆေးစာရင်း ချိတ်ဆက်ပြီးပါပြီ')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ဘောင်ချာချိတ်ဆက်မရပါ: $e')));
+    }
+  }
+
   Future<void> _addVisit() async {
     final request = TextEditingController();
     final instructions = TextEditingController();
@@ -403,6 +492,7 @@ class _PatientDetailScreenState extends State<PatientDetailScreen> {
           const SizedBox(height: 12),
           Row(children: [
             const Expanded(child: Text('ဆေးဝယ်ယူမှု / ဆေးမှတ်တမ်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+            IconButton(onPressed: _linkSale, tooltip: 'အရောင်းဘောင်ချာချိတ်ရန်', icon: const Icon(Icons.receipt_long_outlined)),
             FilledButton.tonalIcon(onPressed: _addMedication, icon: const Icon(Icons.add), label: const Text('ထည့်ရန်')),
           ]),
           if (_medications.isEmpty) const ListTile(title: Text('ဆေးမှတ်တမ်း မရှိသေးပါ')),
