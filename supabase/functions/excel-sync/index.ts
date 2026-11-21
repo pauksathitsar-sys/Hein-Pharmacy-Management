@@ -207,6 +207,14 @@ Deno.serve(async (req) => {
     }
     const mirror = wb.getWorksheet("Sheet1");
     if (mirror) {
+      // Materialize Sheet1 shared formulas too, before mirroring stock values.
+      for (let r = 2; r <= mirror.rowCount; r++) {
+        const cell = mirror.getCell(r, 7);
+        if (cell.value && typeof cell.value === "object" &&
+            ("formula" in cell.value || "sharedFormula" in cell.value)) {
+          cell.value = { formula: `F${r}-E${r}` };
+        }
+      }
       mirror.getCell(1, 16).value = "Barcode";
       mirror.getColumn(9).width = 20;
       mirror.getColumn(9).numFmt = "dd/mm/yyyy";
