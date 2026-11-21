@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../database/database_helper.dart';
@@ -35,7 +37,7 @@ class ExcelCloudSyncService {
     final pharmacyId = await _pharmacyId();
     await Supabase.instance.client.storage.from(bucket).uploadBinary(
       '$pharmacyId/$templatePath',
-      bytes,
+      Uint8List.fromList(bytes),
       fileOptions: const FileOptions(contentType: xlsxMime, upsert: true),
     );
   }
