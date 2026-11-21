@@ -347,7 +347,7 @@ Deno.serve(async (req) => {
       // A missing live batch expiry must never erase a date from the uploaded master.
       const liveExpiry = expiryBatch?.expiry_date ? excelDate(expiryBatch.expiry_date) : null;
       const templateExpiry = normalizeTemplateDate(templateExpiryByProduct.get(normalize(p.name)));
-      expiryCell.value = liveExpiry ?? templateExpiry;
+      expiryCell.value = (liveExpiry ?? templateExpiry) as any;
       expiryCell.numFmt = "dd/mm/yyyy";
       expiryCell.alignment = { ...(expiryCell.alignment ?? {}), horizontal: "center", vertical: "middle" };
       const barcodeCell = master.getCell(row, 16);
