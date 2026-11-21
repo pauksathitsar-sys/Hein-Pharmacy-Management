@@ -198,7 +198,7 @@ Deno.serve(async (req) => {
       saleWs.getCell(saleRow,1).value = p.name;
       writeFormula(saleWs.getCell(saleRow,2), `IFERROR(INDEX(Master_Sheet!$A:$A,MATCH(A${saleRow},Master_Sheet!$B:$B,0)),"မတွေ့ပါ")`);
       saleWs.getCell(saleRow,3).value = Number(item.qty);
-      writeFormula(saleWs.getCell(saleRow,4), `IFERROR(VLOOKUP(A${saleRow},Master_Sheet!$B:$D,3,FALSE),0)`);
+      saleWs.getCell(saleRow,4).value = Number(item.unit_price);
       writeFormula(saleWs.getCell(saleRow,5), `C${saleRow}*D${saleRow}`);
       saleRow++;
     }
