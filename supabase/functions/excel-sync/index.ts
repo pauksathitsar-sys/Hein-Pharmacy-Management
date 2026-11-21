@@ -255,15 +255,18 @@ Deno.serve(async (req) => {
     if (uploadError) throw uploadError;
     const { data: previous } = await admin.from("excel_export_runs").select("version").eq("pharmacy_id",pharmacyId).eq("export_date",day).order("version",{ascending:false}).limit(1).maybeSingle();
     const version = Number(previous?.version ?? 0) + 1;
-    const { error: latestError } = await admin.storage.from(BUCKET).upload(`${pharmacyId}/latest.xlsx`,bytes,{contentType:MIME,upsert:true});
-    if (latestError) throw latestError;
-    const { error: logError } = await admin.from("excel_export_runs").insert({
-      pharmacy_id:pharmacyId, export_date:day, version, storage_path:path, status:"completed",
+    const { data: run, error: logError } = await admin.from("excel_export_runs").insert({
+      pharmacy_id:pharmacyId, export_date:day, version, storage_path:path, status:"started",
       products_count:activeProducts.length, sale_lines_count:saleLines.length,
       purchase_lines_count:purchaseItems.length, batch_lines_count:activeBatches.length,
-      file_sha256:hash, completed_at:now.toISOString(), created_by:userId,
-    });
-    if (logError) throw logError;
+      file_sha256:hash, created_by:userId,
+    }).select("id").single();
+    if (logError || !run) throw logError ?? new Error("Could not create export audit row");
+    const { error: latestError } = await admin.storage.from(BUCKET).upload(`${pharmacyId}/latest.xlsx`,bytes,{contentType:MIME,upsert:true});
+    if (latestError) throw latestError;
+    const { error: completeError } = await admin.from("excel_export_runs")
+      .update({status:"completed",completed_at:now.toISOString()}).eq("id",run.id);
+    if (completeError) throw completeError;
     return json({ success:true, path, latest_path:`${pharmacyId}/latest.xlsx`, sha256:hash, products:activeProducts.length, sales:saleLines.length, purchases:purchaseItems.length, batches:activeBatches.length });
   } catch (error) {
     console.error("excel-sync failure", error);
