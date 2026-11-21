@@ -5,6 +5,7 @@ on:
     branches:
       - fix/production-fresh-start-local-reset
       - fix/windows-cloud-sync-production-errors
+      - feature/daily-excel-cloud-sync
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
