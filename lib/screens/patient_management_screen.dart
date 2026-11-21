@@ -57,7 +57,7 @@ class _PatientManagementScreenState extends State<PatientManagementScreen> {
     final pharmacyId = _pharmacyId;
     if (pharmacyId == null) return;
     final rows = await _client.from('patients')
-        .select('id, patient_code, full_name, age, gender, phone, address, created_at')
+        .select('id, patient_code, full_name, age, gender, phone, address, general_note, consent_recorded, created_at')
         .eq('pharmacy_id', pharmacyId)
         .isFilter('archived_at', null)
         .order('created_at', ascending: false);
