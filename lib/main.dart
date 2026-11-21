@@ -162,6 +162,10 @@ class _PharmacyHomeState extends State<PharmacyHome> {
   }
 
   Future<void> openMenu(String route) async {
+    if (route == 'Patient Management' && !isSupabaseConfigured) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('လူနာမှတ်တမ်းအသုံးပြုရန် Cloud Login လိုအပ်ပါသည်')));
+      return;
+    }
     if (route == 'Expiry') {
       setState(() => tab = 2);
       return;
