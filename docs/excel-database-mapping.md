@@ -53,3 +53,19 @@ Cells beyond the listed table ranges may contain formatting only. Preserve them 
 - Make the scheduled export idempotent and record status, timestamp, file path and error details.
 - Compare exported product counts, batch stock totals and sales/purchase totals with database aggregates before marking a run successful.
 - Never allow one pharmacy's data to be exported into another pharmacy's workbook.
+## Live-data verification snapshot (2026-11-21)
+
+Read-only counts in the connected Supabase project at audit time:
+
+- `sales`: 0 rows
+- `sale_items`: 0 rows
+- `purchase_headers`: 1 row
+- `purchase_items`: 1 row
+- `stock_movements`: 1 row
+- `stock_adjustments`: 0 rows
+
+The current cloud project therefore does not contain historical sale line items from which an all-time `ရောင်း` quantity or a historical opening balance can be reconstructed. A daily export can only report transaction quantities actually recorded in the database after the app has started recording them. Do not infer past sales from the Excel template or invent opening balances.
+
+## Proposed non-destructive batch detail strategy
+
+Keep the four supplied worksheets and their existing columns intact. Add a fifth worksheet named `Batch_Details` only if the owner approves it. It would contain one row per active batch with product name, batch quantity, buying cost, selling price, expiry date, supplier and supplier phone. This avoids flattening several expiry dates and supplier lots into one misleading Master_Sheet row. The original `Master_Sheet` can remain a product-level summary, with its current stock shown as the sum of active batch quantities. No new sheet is added until approved.
