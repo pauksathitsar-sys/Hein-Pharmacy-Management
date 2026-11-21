@@ -155,8 +155,13 @@ Deno.serve(async (req) => {
     for (const p of activeProducts) {
       let row = masterRows.get(normalize(p.name));
       if (!row) {
-        row = master.rowCount + 1;
+        row = 2;
+        while (row <= master.rowCount && normalize(master.getCell(row, 2).value)) row++;
+        if (row > master.rowCount) row = master.rowCount + 1;
         copyRowStyle(master, Math.max(2, row - 1), row, 15);
+        master.getCell(row, 8).value = { formula: "IF(G" + row + "<K" + row + ",\"⚠️ ဆေးဝယ်ရန်\",IF(G" + row + "=K" + row + ",\"🟡 ကွက်တိ\",\"✅ အဆင်ပြေ\"))" };
+        master.getCell(row, 10).value = { formula: "IF(I" + row + "=\"\",\"\",IF(I" + row + "<TODAY(),\"❌ EXPIRED\",IF(I" + row + "<=TODAY()+90,\"⚠️ EXPIRING SOON\",\"✅ OK\")))" };
+        master.getCell(row, 14).value = { formula: "G" + row + "-K" + row };
         masterRows.set(normalize(p.name), row);
       }
       const bs = (batchesByProduct.get(p.id) ?? []).filter((b: any) => Number(b.qty) > 0);
@@ -175,6 +180,8 @@ Deno.serve(async (req) => {
       master.getCell(row, 15).value = supplier?.phone ?? "";
       // Preserve the user's ရောင်း (E), Opening Stock (F), Remark (M), and formula cells H/J/N.
     }
+    const masterTable = master.getTable("Table2");
+    if (masterTable) { masterTable.ref = "A1:O" + master.rowCount; masterTable.commit(); }
     const mirror = wb.getWorksheet("Sheet1");
     if (mirror) {
       for (const p of activeProducts) {
@@ -183,6 +190,8 @@ Deno.serve(async (req) => {
         for (const c of [1,2,3,4,7,9,11,12,15]) mirror.getCell(row,c).value = master.getCell(row,c).value;
       }
     }
+    const mirrorTable = mirror?.getTable("Table24");
+    if (mirrorTable && mirror) { mirrorTable.ref = "A1:P" + mirror.rowCount; mirrorTable.commit(); }
     // Preserve the original Sales rows but repair only the owner-approved B/D formulas.
     for (let r = 2; r <= saleWs.rowCount; r++) {
       writeFormula(saleWs.getCell(r, 2), `IFERROR(INDEX(Master_Sheet!$A:$A,MATCH(A${r},Master_Sheet!$B:$B,0)),"မတွေ့ပါ")`);
