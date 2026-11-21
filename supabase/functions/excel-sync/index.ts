@@ -44,10 +44,11 @@ function excelDate(dateText: string | null) {
 }
 function expiryStatus(dateText: string | null) {
   if (!dateText) return "";
-  const today = new Date();
+  // Compare expiry dates using Myanmar local calendar day (UTC+06:30), not the server UTC day.
+  const todayMyanmar = new Date(Date.now() + 390 * 60 * 1000);
   const exp = excelDate(dateText)!;
   const days = Math.floor((Date.UTC(exp.getUTCFullYear(), exp.getUTCMonth(), exp.getUTCDate()) -
-    Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+    Date.UTC(todayMyanmar.getUTCFullYear(), todayMyanmar.getUTCMonth(), todayMyanmar.getUTCDate())) / 86400000);
   return days < 0 ? "❌ EXPIRED" : days <= 90 ? "⚠️ EXPIRING SOON" : "✅ OK";
 }
 function ensureSheet(wb: any, name: string, headers: string[]) {
@@ -253,7 +254,9 @@ Deno.serve(async (req) => {
     const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
     const hash = await sha256(bytes);
     const now = new Date();
-    const day = now.toISOString().slice(0,10);
+    // Export version/date must follow the pharmacy operating day in Myanmar (Asia/Yangon, UTC+06:30).
+    const myanmarNow = new Date(now.getTime() + 390 * 60 * 1000);
+    const day = myanmarNow.toISOString().slice(0,10);
     const timestamp = now.toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
     const path = `${pharmacyId}/exports/Hein_Pharmacy_${timestamp}.xlsx`;
     const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, bytes, { contentType: MIME, upsert: false });
@@ -278,9 +281,13 @@ Deno.serve(async (req) => {
     console.error("excel-sync failure", error);
     if (auditRunId && auditAdmin) {
       const message = error instanceof Error ? error.message : "Excel export failed";
-      await auditAdmin.from("excel_export_runs")
-        .update({ status: "failed", error_message: message.slice(0, 2000) })
-        .eq("id", auditRunId);
+      try {
+        await auditAdmin.from("excel_export_runs")
+          .update({ status: "failed", error_message: message.slice(0, 2000) })
+          .eq("id", auditRunId);
+      } catch (auditError) {
+        console.error("excel-sync audit failure update failed", auditError);
+      }
     }
     return json({ error: error instanceof Error ? error.message : "Excel export failed" }, 500);
   }
