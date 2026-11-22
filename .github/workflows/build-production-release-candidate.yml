@@ -6,6 +6,7 @@ on:
       - fix/production-fresh-start-local-reset
       - fix/windows-cloud-sync-production-errors
       - fix/sales-sync-historical-stock-snapshot-clean
+      - fix/sales-sync-same-timestamp-movement
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
