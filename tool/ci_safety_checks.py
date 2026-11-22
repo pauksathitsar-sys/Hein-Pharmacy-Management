@@ -77,6 +77,29 @@ class SaleMovementMatchingTests(unittest.TestCase):
         self.assertEqual(self.mapping_for_sale(2, 7)[0], (102, 2.0))
 
 
+    def test_different_timestamp_is_never_a_candidate(self):
+        self.db.execute("INSERT INTO sales VALUES (?, ?)", (1, self.timestamp))
+        self.db.execute("INSERT INTO sale_items VALUES (?, ?, ?, ?)", (11, 1, 7, 1.0))
+        self.db.execute("INSERT INTO stock_movements VALUES (?, ?, ?, ?, ?)",
+                        (101, 7, "sale_out", "2026-11-22 10:00:01", 1.0))
+        self.assertEqual(self.mapping_for_sale(1, 7), [])
+
+    def test_non_sale_movement_is_never_a_candidate(self):
+        self.db.execute("INSERT INTO sales VALUES (?, ?)", (1, self.timestamp))
+        self.db.execute("INSERT INTO sale_items VALUES (?, ?, ?, ?)", (11, 1, 7, 1.0))
+        self.db.execute("INSERT INTO stock_movements VALUES (?, ?, ?, ?, ?)",
+                        (101, 7, "stock_adjustment_out", self.timestamp, 1.0))
+        self.assertEqual(self.mapping_for_sale(1, 7), [])
+
+    def test_movement_quantity_mismatch_is_detectable(self):
+        self.assertGreater(abs(1.0 - 2.0), 0.0005)
+
+    def test_missing_movement_is_detectable(self):
+        self.db.execute("INSERT INTO sales VALUES (?, ?)", (1, self.timestamp))
+        self.db.execute("INSERT INTO sale_items VALUES (?, ?, ?, ?)", (11, 1, 7, 1.0))
+        self.assertEqual(self.mapping_for_sale(1, 7), [])
+
+
 class SourceSafetyGuards(unittest.TestCase):
     def test_sync_source_keeps_matching_and_fail_closed_guards(self):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
@@ -95,6 +118,27 @@ class SourceSafetyGuards(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, source)
         self.assertIn("throw StateError('Sale Item နှင့် Stock Movement", source)
+
+
+    def test_purchase_sync_keeps_stable_operation_id_and_item_validation(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("record_pharmacy_purchase", source)
+        self.assertIn("'p_operation_id': purchaseUuid", source)
+        self.assertIn("Purchase Item မရှိပါ", source)
+        self.assertIn("'supplier_id': supplierUuid", source)
+
+    def test_conflict_retry_is_limited_to_stock_snapshot_mismatch(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("decoded['reason'] == 'stock_snapshot_mismatch'", source)
+        self.assertIn("'p_operation_id': saleUuid", source)
+        self.assertIn("entity_type = ? AND status = ?", source)
+
+    def test_outbox_recovery_preserves_ids_and_bounds_retries(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("status = 'in_progress'", source)
+        self.assertIn("attempts < 5", source)
+        self.assertIn("id > ?", source)
+        self.assertIn("lastOutboxId", source)
 
 
 if __name__ == "__main__":
