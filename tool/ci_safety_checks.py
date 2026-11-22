@@ -213,7 +213,8 @@ class PharmacyBusinessSafetyGuards(unittest.TestCase):
     def test_purchase_receipt_is_atomic_and_links_all_ledgers(self):
         body = self.database.split("Future<void> receiveStock(", 1)[1].split("Future<Map<String, Object?>> adjustStock(", 1)[0]
         self.assert_fragments(body, [
-            "if (qty <= 0 || cost < 0 || price < 0)",
+            "!qty.isFinite || !cost.isFinite || !price.isFinite",
+            "qty <= 0 || cost < 0 || price < 0",
             "db.transaction((txn) async",
             "txn.insert('batches'",
             "txn.insert('purchase_headers'",
