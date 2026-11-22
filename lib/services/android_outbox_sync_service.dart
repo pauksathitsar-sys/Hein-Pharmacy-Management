@@ -38,8 +38,7 @@ class AndroidOutboxSyncService {
     if (headers.isEmpty) throw StateError('Local Sale မတွေ့ပါ');
     final sale = headers.first;
     final rows = await db.rawQuery('''
-      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
-        b.qty AS current_qty
+      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid
       FROM sale_items si
       JOIN products p ON p.id = si.product_id
       JOIN batches b ON b.id = si.batch_id
