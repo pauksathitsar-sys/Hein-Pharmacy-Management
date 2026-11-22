@@ -317,6 +317,13 @@ class TransactionInputSafetyGuards(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.database)
 
+    def test_expiry_corrections_are_queued_for_cloud_sync(self):
+        body = self.database.split("Future<void> updateBatchExpiryDates(", 1)[1].split("Future<int> importCatalogue(", 1)[0]
+        self.assertIn("_queueSyncRow(txn, 'batches', batchId)", body)
+        catalogue = (ROOT / "lib/services/catalogue_sync_service.dart").read_text(encoding="utf-8")
+        service_body = catalogue.split("Future<void> updateBatchExpiryDates(", 1)[1].split("Future<Map<String, int>> preview(", 1)[0]
+        self.assertIn("DatabaseHelper.instance.updateBatchExpiryDates(formatted)", service_body)
+
     def test_expense_requires_category_and_positive_amount(self):
         body = self.database.split("Future<void> addExpense(", 1)[1].split("Future<List<Map<String, Object?>>> expenseHistory", 1)[0]
         self.assertIn("category.trim().isEmpty", body)
