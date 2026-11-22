@@ -38,8 +38,7 @@ class AndroidOutboxSyncService {
     if (headers.isEmpty) throw StateError('Local Sale မတွေ့ပါ');
     final sale = headers.first;
     final rows = await db.rawQuery('''
-      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid,
-        b.qty AS remaining_qty
+      SELECT si.*, p.cloud_uuid AS product_uuid, b.cloud_uuid AS batch_uuid
       FROM sale_items si
       JOIN products p ON p.id = si.product_id
       JOIN batches b ON b.id = si.batch_id
@@ -49,7 +48,7 @@ class AndroidOutboxSyncService {
     // Avoid SQLite window functions so this also works with older Android
     // system SQLite versions. Sale and movement rows share the sale timestamp.
     final movementRows = await db.rawQuery('''
-      SELECT sm.batch_id, sm.cloud_uuid, sm.created_at
+      SELECT sm.id, sm.batch_id, sm.cloud_uuid, sm.created_at
       FROM stock_movements sm
       WHERE sm.kind = 'sale_out'
         AND sm.created_at = ?
@@ -76,16 +75,46 @@ class AndroidOutboxSyncService {
           ? candidates[movementIndex] : null;
       movementIndexes[batchLocalId] = movementIndex + 1;
       final movementUuid = (movement?['cloud_uuid'] ?? '').toString();
+      final movementLocalId = (movement?['id'] as num?)?.toInt();
       if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
-          movementUuid.isEmpty || row['remaining_qty'] == null) {
-        throw StateError('Sale Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် လက်ကျန် မပြည့်စုံပါ');
+          movementUuid.isEmpty || movementLocalId == null) {
+        throw StateError('Sale Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် Movement ID မပြည့်စုံပါ');
       }
+
+      // b.qty is the batch's current quantity, not the quantity immediately
+      // after this historical sale. Reverse all later stock movements to
+      // reconstruct the sale-time snapshot expected by record_pharmacy_sale.
+      final snapshotRows = await db.rawQuery('''
+        SELECT
+          b.qty + COALESCE(SUM(CASE sm.kind
+            WHEN 'sale_out' THEN sm.qty
+            WHEN 'stock_adjustment_out' THEN sm.qty
+            WHEN 'purchase_in' THEN -sm.qty
+            WHEN 'stock_adjustment_in' THEN -sm.qty
+            ELSE 0
+          END), 0) AS remaining_qty,
+          COALESCE(SUM(CASE WHEN sm.kind NOT IN (
+            'sale_out', 'stock_adjustment_out',
+            'purchase_in', 'stock_adjustment_in'
+          ) THEN 1 ELSE 0 END), 0) AS unsupported_count
+        FROM batches b
+        LEFT JOIN stock_movements sm
+          ON sm.batch_id = b.id AND sm.id > ?
+        WHERE b.id = ?
+        GROUP BY b.id, b.qty
+      ''', [movementLocalId, batchLocalId]);
+      if (snapshotRows.isEmpty ||
+          ((snapshotRows.first['unsupported_count'] as num?)?.toInt() ?? 0) > 0 ||
+          snapshotRows.first['remaining_qty'] == null) {
+        throw StateError('Sale အချိန် Stock Snapshot ကို movement history မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
+      }
+      final saleRemainingQty = snapshotRows.first['remaining_qty'];
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
         'movement_created_at': _toUtcIso8601(movement?['created_at']),
         'product_id': productUuid, 'batch_id': batchUuid,
         'qty': row['qty'], 'unit_price': row['unit_price'],
-        'unit_cost': row['unit_cost'], 'remaining_qty': row['remaining_qty'],
+        'unit_cost': row['unit_cost'], 'remaining_qty': saleRemainingQty,
       });
       related.add({'table': 'sale_items', 'uuid': itemUuid});
       related.add({'table': 'stock_movements', 'uuid': movementUuid});
@@ -105,6 +134,14 @@ class AndroidOutboxSyncService {
     if (result['status'] == 'accepted') {
       related.add({'table': 'sales', 'uuid': saleUuid});
       await _markTransactionRowsSynced(db, related);
+      // Keep the conflict history, but mark this sale conflict resolved only
+      // after the same sale UUID has been accepted by the Cloud transaction.
+      await db.update(
+        'sync_conflicts',
+        {'resolved_at': DateTime.now().toUtc().toIso8601String()},
+        where: "entity_type = ? AND entity_uuid = ? AND resolved_at IS NULL",
+        whereArgs: ['sales', saleUuid],
+      );
     }
     return result;
   }
@@ -359,6 +396,35 @@ class AndroidOutboxSyncService {
         {'status': 'pending', 'last_error': 'Recovered after interrupted sync'},
         where: "status = 'in_progress'",
       );
+
+      // A stock snapshot conflict is retryable after the client reconstructs
+      // the sale-time quantity. Requeue only these sales; leave every other
+      // conflict untouched. The entity UUID (sale UUID) and operation identity
+      // are preserved, allowing record_pharmacy_sale to re-evaluate its
+      // existing stock_snapshot_mismatch operation safely.
+      final retryableSales = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error'],
+        where: "entity_type = ? AND status = ?",
+        whereArgs: ['sales', 'conflict'],
+      );
+      for (final conflict in retryableSales) {
+        final rawError = (conflict['last_error'] ?? '').toString();
+        try {
+          final decoded = jsonDecode(rawError);
+          if (decoded is Map &&
+              decoded['reason'] == 'stock_snapshot_mismatch') {
+            await db.update(
+              'sync_outbox',
+              {'status': 'pending', 'last_error': null},
+              where: "id = ? AND status = 'conflict'",
+              whereArgs: [conflict['id']],
+            );
+          }
+        } on FormatException {
+          // Unknown or malformed conflict payloads must remain untouched.
+        }
+      }
 
       // Process the complete eligible queue in bounded pages. Advancing by
       // the immutable local outbox ID prevents deferred rows from being
