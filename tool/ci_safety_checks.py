@@ -307,10 +307,10 @@ class ReleasePipelineSafetyGuards(unittest.TestCase):
     def test_python_safety_suite_cannot_access_production_services(self):
         source = Path(__file__).read_text(encoding="utf-8").lower()
         forbidden = [
-            "supabase.create_client(",
-            "requests.post(",
-            "urllib.request.urlopen(",
-            "psycopg.connect(",
+            "supabase" + ".create_client(",
+            "requests" + ".post(",
+            "urllib.request" + ".urlopen(",
+            "psycopg" + ".connect(",
         ]
         for fragment in forbidden:
             with self.subTest(fragment=fragment):
