@@ -16,8 +16,22 @@ permissions:
   contents: read
 
 jobs:
+  quality-gate:
+    name: Automated Sync Safety Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run isolated SQLite sync regression tests
+        run: python tool/ci_safety_checks.py
+
   android:
     name: Build Production Android APK
+    needs: quality-gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -163,6 +177,7 @@ jobs:
 
   windows:
     name: Build Production Windows Portable and Installer
+    needs: quality-gate
     runs-on: windows-latest
     steps:
       - name: Checkout
