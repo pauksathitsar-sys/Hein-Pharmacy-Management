@@ -141,9 +141,6 @@ class SourceSafetyGuards(unittest.TestCase):
         self.assertIn("lastOutboxId", source)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
 
 # These are source-level regression guards, not full Flutter integration tests.
 # They fail the release gate if critical business invariants are accidentally removed.
@@ -320,4 +317,5 @@ class ReleasePipelineSafetyGuards(unittest.TestCase):
                 self.assertNotIn(fragment, source)
         self.assertIn('sqlite3.connect(":memory:")', source)
 
-
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
