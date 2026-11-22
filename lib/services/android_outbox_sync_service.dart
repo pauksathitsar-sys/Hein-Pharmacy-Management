@@ -48,7 +48,7 @@ class AndroidOutboxSyncService {
     // Avoid SQLite window functions so this also works with older Android
     // system SQLite versions. Sale and movement rows share the sale timestamp.
     final movementRows = await db.rawQuery('''
-      SELECT sm.id, sm.batch_id, sm.cloud_uuid, sm.created_at
+      SELECT sm.id, sm.batch_id, sm.cloud_uuid, sm.created_at, sm.qty
       FROM stock_movements sm
       WHERE sm.kind = 'sale_out'
         AND sm.created_at = ?
@@ -70,15 +70,37 @@ class AndroidOutboxSyncService {
       final itemUuid = (row['cloud_uuid'] ?? '').toString();
       final batchLocalId = (row['batch_id'] as num).toInt();
       final candidates = movementsByBatch[batchLocalId] ?? const [];
-      final movementIndex = movementIndexes[batchLocalId] ?? 0;
+      var movementIndex = movementIndexes[batchLocalId];
+      if (movementIndex == null) {
+        // Several receipts can share the exact same SQLite timestamp. The
+        // movement query contains every sale_out for this timestamp/batch,
+        // so skip movements belonging to earlier receipts before matching
+        // this sale's item. Sale and movement rows are inserted in the same
+        // local transaction order; the stable local sale ID preserves that
+        // order even when timestamps are identical.
+        final priorRows = await db.rawQuery('''
+          SELECT COUNT(*) AS prior_count
+          FROM sale_items si
+          JOIN sales s ON s.id = si.sale_id
+          WHERE s.created_at = ?
+            AND s.id < ?
+            AND si.batch_id = ?
+        ''', [sale['created_at'], sale['id'], batchLocalId]);
+        movementIndex =
+            (priorRows.first['prior_count'] as num?)?.toInt() ?? 0;
+      }
       final movement = movementIndex < candidates.length
           ? candidates[movementIndex] : null;
       movementIndexes[batchLocalId] = movementIndex + 1;
       final movementUuid = (movement?['cloud_uuid'] ?? '').toString();
       final movementLocalId = (movement?['id'] as num?)?.toInt();
+      final movementQty = (movement?['qty'] as num?)?.toDouble();
+      final itemQty = (row['qty'] as num?)?.toDouble();
       if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
-          movementUuid.isEmpty || movementLocalId == null) {
-        throw StateError('Sale Item တွင် Product/Batch/Item/Movement UUID သို့မဟုတ် Movement ID မပြည့်စုံပါ');
+          movementUuid.isEmpty || movementLocalId == null ||
+          movementQty == null || itemQty == null ||
+          (movementQty - itemQty).abs() > 0.0005) {
+        throw StateError('Sale Item နှင့် Stock Movement ကို မှန်ကန်စွာ မချိတ်ဆက်နိုင်ပါ။ Sync ကို ရပ်ထားပါ');
       }
 
       // b.qty is the batch's current quantity, not the quantity immediately
