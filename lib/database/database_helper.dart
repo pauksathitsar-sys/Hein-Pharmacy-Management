@@ -656,6 +656,16 @@ class DatabaseHelper {
       for (final row in rows) {
         final name = (row['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
+        for (final field in ['qty', 'cost', 'price', 'min']) {
+          final value = row[field];
+          if (value is num && !value.toDouble().isFinite) {
+            throw FormatException('Excel Import တွင် $field တန်ဖိုး မမှန်ပါ');
+          }
+          if ((field == 'cost' || field == 'price' || field == 'min') &&
+              value is num && value < 0) {
+            throw FormatException('Excel Import တွင် $field သည် အနုတ်မဖြစ်ရပါ');
+          }
+        }
         final key = name.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
         final existing = await txn.query(
           'products', where: 'name_key=?', whereArgs: [key], limit: 1,
@@ -764,8 +774,13 @@ class DatabaseHelper {
     double minStock = 0,
     bool generateBarcodeIfMissing = false,
   }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) throw Exception('ဆေးအမည် ဖြည့်ပါ');
+    if (!minStock.isFinite || minStock < 0) {
+      throw Exception('အနည်းဆုံးလက်ကျန် မှန်ကန်စွာ ဖြည့်ပါ');
+    }
     final db = await database;
-    final key = name.trim().toLowerCase();
+    final key = cleanName.toLowerCase();
     final cleanBarcode = barcode?.trim();
     var savedBarcode = cleanBarcode == null || cleanBarcode.isEmpty ? null : cleanBarcode;
     if (savedBarcode == null && generateBarcodeIfMissing) {
@@ -797,7 +812,10 @@ class DatabaseHelper {
   }
 
   Future<void> receiveStock({required int productId, required double qty, required double cost, required double price, String? expiry, String? supplier}) async {
-    if (qty <= 0 || cost < 0 || price < 0) throw Exception('ဝယ်ယူသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    if (!qty.isFinite || !cost.isFinite || !price.isFinite ||
+        qty <= 0 || cost < 0 || price < 0) {
+      throw Exception('ဝယ်ယူသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    }
     final db = await database;
     await db.transaction((txn) async {
       final cleanSupplier = supplier?.trim();
@@ -825,7 +843,7 @@ class DatabaseHelper {
   Future<Map<String, Object?>> adjustStock({
     required int productId, required double countedQty, required String reason,
   }) async {
-    if (countedQty < 0 || reason.trim().isEmpty) {
+    if (!countedQty.isFinite || countedQty < 0 || reason.trim().isEmpty) {
       throw Exception('အမှန်တကယ်လက်ကျန်နှင့် ချိန်ညှိရသည့်အကြောင်းရင်း ဖြည့်ပါ');
     }
     final db = await database;
@@ -895,7 +913,9 @@ class DatabaseHelper {
   }
 
   Future<Map<String, Object?>> sell({required int productId, required double qty, required double price}) async {
-    if (qty <= 0 || price < 0) throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    if (!qty.isFinite || !price.isFinite || qty <= 0 || price < 0) {
+      throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    }
     final db = await database;
     return db.transaction((txn) async {
       final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
@@ -941,11 +961,17 @@ class DatabaseHelper {
       var total = 0.0;
       var totalProfit = 0.0;
       final prepared = <Map<String, Object?>>[];
+      final seenProductIds = <int>{};
       for (final item in items) {
         final productId = (item['product_id'] as num).toInt();
         final qty = (item['qty'] as num).toDouble();
         final price = (item['price'] as num).toDouble();
-        if (qty <= 0 || price < 0) throw Exception('အရေအတွက်/ဈေးနှုန်း မမှန်ပါ');
+        if (!qty.isFinite || !price.isFinite || qty <= 0 || price < 0) {
+          throw Exception('အရေအတွက်/ဈေးနှုန်း မမှန်ပါ');
+        }
+        if (!seenProductIds.add(productId)) {
+          throw Exception('ဆေးတစ်မျိုးကို အရောင်းစာရင်းတွင် တစ်ကြိမ်သာ ထည့်ပါ');
+        }
         final product = await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [productId], limit: 1);
         if (product.isEmpty) throw Exception('ဆေးစာရင်းထဲတွင် မတွေ့ပါ');
         final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
@@ -1115,6 +1141,9 @@ class DatabaseHelper {
   }
 
   Future<void> addExpense({required String category, required double amount, String? description}) async {
+    if (category.trim().isEmpty || !amount.isFinite || amount <= 0) {
+      throw Exception('အသုံးစရိတ်အမျိုးအစားနှင့် ငွေပမာဏ မှန်ကန်စွာ ဖြည့်ပါ');
+    }
     final db = await database;
     await db.transaction((txn) async {
       final id = await txn.insert('expenses', {'category': category, 'amount': amount, 'description': description, 'created_at': DateTime.now().toIso8601String()});
