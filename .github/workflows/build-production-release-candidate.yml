@@ -28,6 +28,24 @@ jobs:
           python-version: "3.12"
       - name: Run isolated SQLite sync regression tests
         run: python tool/ci_safety_checks.py
+      - name: Setup Flutter for cross-platform static validation
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+      - name: Install Flutter dependencies
+        run: flutter pub get
+      - name: Analyze all Dart source before platform builds
+        run: flutter analyze --no-fatal-infos
+      - name: Run Dart unit and widget tests when available
+        shell: bash
+        run: |
+          if [ -d test ] && find test -name '*_test.dart' -print -quit | grep -q .; then
+            flutter test
+          else
+            echo "::notice::No Dart test files exist yet; Python regression guards and Flutter analyzer are enforced."
+          fi
 
   android:
     name: Build Production Android APK
