@@ -296,6 +296,37 @@ class PharmacyBusinessSafetyGuards(unittest.TestCase):
         self.assertIn("DatabaseHelper.instance.restoreBackup", backup)
 
 
+
+class TransactionInputSafetyGuards(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.database = DATABASE_SOURCE.read_text(encoding="utf-8")
+
+    def test_non_finite_values_are_rejected_at_database_boundary(self):
+        required = [
+            "!value.toDouble().isFinite",
+            "!minStock.isFinite || minStock < 0",
+            "!qty.isFinite || !cost.isFinite || !price.isFinite",
+            "!countedQty.isFinite || countedQty < 0",
+            "!qty.isFinite || !price.isFinite",
+            "!amount.isFinite || amount <= 0",
+            "seenProductIds.add(productId)",
+        ]
+        for fragment in required:
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.database)
+
+    def test_expense_requires_category_and_positive_amount(self):
+        body = self.database.split("Future<void> addExpense(", 1)[1].split("Future<List<Map<String, Object?>>> expenseHistory", 1)[0]
+        self.assertIn("category.trim().isEmpty", body)
+        self.assertIn("amount <= 0", body)
+
+    def test_excel_import_rejects_invalid_numeric_values_before_writing(self):
+        body = self.database.split("Future<int> importCatalogue(", 1)[1].split("Future<int> addProduct(", 1)[0]
+        self.assertIn("!value.toDouble().isFinite", body)
+        self.assertIn("throw FormatException", body)
+
+
 class ReleasePipelineSafetyGuards(unittest.TestCase):
     def test_platform_builds_cannot_bypass_quality_gate(self):
         workflow = (ROOT / ".github/workflows/build-production-release-candidate.yml").read_text(encoding="utf-8")
@@ -303,6 +334,8 @@ class ReleasePipelineSafetyGuards(unittest.TestCase):
         self.assertIn("run: python tool/ci_safety_checks.py", workflow)
         self.assertIn("needs: quality-gate", workflow)
         self.assertGreaterEqual(workflow.count("needs: quality-gate"), 2)
+        self.assertIn("flutter analyze --no-fatal-infos", workflow)
+        self.assertIn("flutter pub get", workflow)
 
     def test_python_safety_suite_cannot_access_production_services(self):
         source = Path(__file__).read_text(encoding="utf-8").lower()
