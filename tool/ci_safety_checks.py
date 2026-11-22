@@ -143,3 +143,181 @@ class SourceSafetyGuards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# These are source-level regression guards, not full Flutter integration tests.
+# They fail the release gate if critical business invariants are accidentally removed.
+DATABASE_SOURCE = ROOT / "lib/database/database_helper.dart"
+MAIN_SOURCE = ROOT / "lib/main.dart"
+STOCK_ADJUSTMENT_SCREEN = ROOT / "lib/screens/stock_adjustment_screen.dart"
+SUPPLIER_SCREEN = ROOT / "lib/screens/suppliers_screen.dart"
+BACKUP_SCREEN = ROOT / "lib/screens/backup_screen.dart"
+
+
+class PharmacyBusinessSafetyGuards(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.database = DATABASE_SOURCE.read_text(encoding="utf-8")
+        cls.main = MAIN_SOURCE.read_text(encoding="utf-8")
+
+    def assert_fragments(self, source, fragments):
+        for fragment in fragments:
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, source)
+
+    def test_database_schema_upgrade_is_non_destructive_and_versioned(self):
+        self.assert_fragments(self.database, [
+            "openDatabase(path, version: 11",
+            "if (oldVersion < 11)",
+            "Never require a destructive local reset during an app upgrade",
+            "await _ensureCloudSyncSchema(db)",
+            "CREATE TABLE IF NOT EXISTS sync_outbox",
+            "CREATE TABLE IF NOT EXISTS sync_state",
+            "CREATE TABLE IF NOT EXISTS sync_conflicts",
+        ])
+        self.assertNotIn("DROP TABLE", self.database.upper())
+
+    def test_backup_version_matches_current_schema_and_restore_accepts_it(self):
+        self.assertIn("'database_version': 11", self.database)
+        self.assertIn("decoded['database_version'] == 10 || decoded['database_version'] == 11", self.database)
+        self.assert_fragments(self.database, [
+            "Future<File> createBackup()",
+            "Future<File> restoreBackup(File backupFile)",
+            "final safetyBackup = await createBackup()",
+            "await db.transaction((txn) async {",
+            "}, exclusive: true);",
+        ])
+
+    def test_backup_restore_validates_payload_before_touching_live_rows(self):
+        restore = self.database.split("Future<File> restoreBackup", 1)[1].split("Future<Map<String, int>> summary", 1)[0]
+        validation = restore.find("final requiredTables")
+        safety_copy = restore.find("final safetyBackup = await createBackup()")
+        replacement = restore.find("await db.transaction((txn) async")
+        self.assertGreaterEqual(validation, 0)
+        self.assertGreater(safety_copy, validation)
+        self.assertGreater(replacement, safety_copy)
+        self.assertIn("unknown.isNotEmpty", restore)
+        self.assertIn("throw FormatException", restore)
+
+    def test_stock_sales_are_atomic_fefo_and_never_oversell(self):
+        for method in ("Future<Map<String, Object?>> sell(", "Future<Map<String, Object?>> sellMany("):
+            body = self.database.split(method, 1)[1]
+            body = body.split("\n  Future<", 1)[0]
+            self.assertIn("db.transaction((txn) async", body)
+            self.assertIn("available < qty", body)
+            self.assertIn("expiry_date ASC, id ASC", body)
+            self.assertIn("'sale_out'", body)
+            self.assertIn("_queueSyncRow(txn, 'sales'", body)
+            self.assertIn("_queueSyncRow(txn, 'sale_items'", body)
+            self.assertIn("_queueSyncRow(txn, 'batches'", body)
+            self.assertIn("_queueSyncRow(txn, 'stock_movements'", body)
+            self.assertIn("totalProfit += (price - cost) * take" if "sellMany" in method else "profit += (price - cost) * take", body)
+
+    def test_purchase_receipt_is_atomic_and_links_all_ledgers(self):
+        body = self.database.split("Future<void> receiveStock(", 1)[1].split("Future<Map<String, Object?>> adjustStock(", 1)[0]
+        self.assert_fragments(body, [
+            "if (qty <= 0 || cost < 0 || price < 0)",
+            "db.transaction((txn) async",
+            "txn.insert('batches'",
+            "txn.insert('purchase_headers'",
+            "txn.insert('purchase_items'",
+            "'kind': 'purchase_in'",
+            "_queueSyncRow(txn, 'batches'",
+            "_queueSyncRow(txn, 'purchase_headers'",
+            "_queueSyncRow(txn, 'purchase_items'",
+            "_queueSyncRow(txn, 'stock_movements'",
+        ])
+
+    def test_stock_adjustment_has_reason_nonnegative_count_and_audit_links(self):
+        body = self.database.split("Future<Map<String, Object?>> adjustStock(", 1)[1].split("Future<List<Map<String, Object?>>> stockAdjustmentHistory", 1)[0]
+        self.assert_fragments(body, [
+            "countedQty < 0 || reason.trim().isEmpty",
+            "db.transaction((txn) async",
+            "'stock_adjustment_in'",
+            "'stock_adjustment_out'",
+            "SET adjustment_id=?",
+            "_queueSyncRow(txn, 'stock_adjustments'",
+        ])
+
+    def test_supplier_delete_is_blocked_when_historically_referenced(self):
+        body = self.database.split("Future<void> deleteSupplier(", 1)[1].split("Future<void> addExpense(", 1)[0]
+        self.assertIn("if (((used.first['total'] as num?)?.toInt() ?? 0) > 0)", body)
+        self.assertIn("deleted_at", body)
+        self.assertIn("'operation': 'delete'", body)
+        self.assertIn("sync_outbox", body)
+
+    def test_reports_include_sales_profit_expenses_purchases_and_stock_value(self):
+        body = self.database.split("Future<Map<String, double>> report()", 1)[1]
+        self.assert_fragments(body, [
+            "SUM(s.total)",
+            "(si.unit_price-si.unit_cost)*si.qty",
+            "FROM expenses",
+            "FROM purchase_headers",
+            "SUM(b.qty * COALESCE(b.buying_cost,0))",
+            "'monthPurchases'",
+            "'stockValue'",
+        ])
+
+    def test_catalogue_and_barcode_paths_guard_duplicates_and_soft_delete(self):
+        self.assert_fragments(self.database, [
+            "Future<int> addProduct(",
+            "name_key",
+            "Future<int> linkManufacturerBarcode(",
+            "ဒီ Barcode ကို",
+            "Future<Map<String, Object?>?> productByAnyBarcode(",
+            "Future<void> softDeleteUnreferencedBatch(",
+            "Future<void> softDeleteUnusedProduct(",
+            "purchase_refs",
+            "sale_refs",
+            "movement_refs",
+        ])
+
+    def test_local_app_starts_offline_and_windows_uses_sqlite_ffi(self):
+        self.assert_fragments(self.main, [
+            "if (Platform.isWindows)",
+            "await DatabaseHelper.instance.database",
+            "if (isSupabaseConfigured)",
+            "home: isSupabaseConfigured ? const CloudSetupGate() : const PharmacyHome()",
+            "size: Size(1440, 900)",
+            "minimumSize: Size(1024, 700)",
+        ])
+        self.assertIn("ffi.sqfliteFfiInit()", self.database)
+        self.assertIn("databaseFactory = ffi.databaseFactoryFfi", self.database)
+
+    def test_stock_adjustment_screen_uses_database_service(self):
+        screen = STOCK_ADJUSTMENT_SCREEN.read_text(encoding="utf-8")
+        self.assertIn("DatabaseHelper.instance.adjustStock", screen)
+        self.assertIn("DatabaseHelper.instance.stockAdjustmentHistory", screen)
+
+    def test_supplier_and_backup_screens_use_supported_service_paths(self):
+        suppliers = SUPPLIER_SCREEN.read_text(encoding="utf-8")
+        backup = BACKUP_SCREEN.read_text(encoding="utf-8")
+        self.assertIn("DatabaseHelper.instance.addSupplier", suppliers)
+        self.assertIn("DatabaseHelper.instance.updateSupplier", suppliers)
+        self.assertIn("DatabaseHelper.instance.deleteSupplier", suppliers)
+        self.assertIn("DatabaseHelper.instance.createBackup", backup)
+        self.assertIn("DatabaseHelper.instance.restoreBackup", backup)
+
+
+class ReleasePipelineSafetyGuards(unittest.TestCase):
+    def test_platform_builds_cannot_bypass_quality_gate(self):
+        workflow = (ROOT / ".github/workflows/build-production-release-candidate.yml").read_text(encoding="utf-8")
+        self.assertIn("quality-gate:", workflow)
+        self.assertIn("run: python tool/ci_safety_checks.py", workflow)
+        self.assertIn("needs: quality-gate", workflow)
+        self.assertGreaterEqual(workflow.count("needs: quality-gate"), 2)
+
+    def test_python_safety_suite_cannot_access_production_services(self):
+        source = Path(__file__).read_text(encoding="utf-8").lower()
+        forbidden = [
+            "supabase.create_client(",
+            "requests.post(",
+            "urllib.request.urlopen(",
+            "psycopg.connect(",
+        ]
+        for fragment in forbidden:
+            with self.subTest(fragment=fragment):
+                self.assertNotIn(fragment, source)
+        self.assertIn('sqlite3.connect(":memory:")', source)
+
+
