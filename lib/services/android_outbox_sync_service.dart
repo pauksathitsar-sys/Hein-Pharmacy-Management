@@ -134,6 +134,14 @@ class AndroidOutboxSyncService {
     if (result['status'] == 'accepted') {
       related.add({'table': 'sales', 'uuid': saleUuid});
       await _markTransactionRowsSynced(db, related);
+      // Keep the conflict history, but mark this sale conflict resolved only
+      // after the same sale UUID has been accepted by the Cloud transaction.
+      await db.update(
+        'sync_conflicts',
+        {'resolved_at': DateTime.now().toUtc().toIso8601String()},
+        where: "entity_type = ? AND entity_uuid = ? AND resolved_at IS NULL",
+        whereArgs: ['sales', saleUuid],
+      );
     }
     return result;
   }
@@ -388,6 +396,35 @@ class AndroidOutboxSyncService {
         {'status': 'pending', 'last_error': 'Recovered after interrupted sync'},
         where: "status = 'in_progress'",
       );
+
+      // A stock snapshot conflict is retryable after the client reconstructs
+      // the sale-time quantity. Requeue only these sales; leave every other
+      // conflict untouched. The entity UUID (sale UUID) and operation identity
+      // are preserved, allowing record_pharmacy_sale to re-evaluate its
+      // existing stock_snapshot_mismatch operation safely.
+      final retryableSales = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error'],
+        where: "entity_type = ? AND status = ?",
+        whereArgs: ['sales', 'conflict'],
+      );
+      for (final conflict in retryableSales) {
+        final rawError = (conflict['last_error'] ?? '').toString();
+        try {
+          final decoded = jsonDecode(rawError);
+          if (decoded is Map &&
+              decoded['reason'] == 'stock_snapshot_mismatch') {
+            await db.update(
+              'sync_outbox',
+              {'status': 'pending', 'last_error': null},
+              where: "id = ? AND status = 'conflict'",
+              whereArgs: [conflict['id']],
+            );
+          }
+        } on FormatException {
+          // Unknown or malformed conflict payloads must remain untouched.
+        }
+      }
 
       // Process the complete eligible queue in bounded pages. Advancing by
       // the immutable local outbox ID prevents deferred rows from being
