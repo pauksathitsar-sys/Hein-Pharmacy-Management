@@ -647,6 +647,33 @@ class DatabaseHelper {
     """, [expiryCutoffDate]);
   }
 
+  /// Corrects batch expiry dates and queues every changed batch atomically.
+  /// This keeps local edits and the durable Cloud outbox in the same transaction.
+  Future<void> updateBatchExpiryDates(Map<int, String> corrections) async {
+    if (corrections.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final entry in corrections.entries) {
+        final batchId = entry.key;
+        final existing = await txn.query(
+          'batches',
+          columns: ['id'],
+          where: 'id = ? AND deleted_at IS NULL',
+          whereArgs: [batchId],
+          limit: 1,
+        );
+        if (existing.isEmpty) continue;
+        await txn.update(
+          'batches',
+          {'expiry_date': entry.value},
+          where: 'id = ?',
+          whereArgs: [batchId],
+        );
+        await _queueSyncRow(txn, 'batches', batchId);
+      }
+    });
+  }
+
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
     final db = await database;
     var importedBatches = 0;
