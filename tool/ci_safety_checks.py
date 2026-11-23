@@ -326,13 +326,14 @@ class TransactionInputSafetyGuards(unittest.TestCase):
 
     def test_catalogue_seed_retry_persists_operation_and_confirms_completion(self):
         catalogue = (ROOT / "lib/services/catalogue_sync_service.dart").read_text(encoding="utf-8")
-        self.assert_fragments(catalogue, [
+        for fragment in [
             "catalogue_seed_operation_uuid",
             "ConflictAlgorithm.replace",
             "'p_barcodes': barcodePayload",
             "status == 'accepted' || status == 'already_applied'",
             "catalogue_seed_completed_at",
-        ])
+        ]:
+            self.assertIn(fragment, catalogue)
         coordinator = (ROOT / "lib/services/cloud_sync_coordinator.dart").read_text(encoding="utf-8")
         self.assertIn("Catalogue Cloud Upload လုပ်ငန်းစဉ် မပြီးသေးပါ။", coordinator)
         self.assertIn("catalogue_seed_completed_at", coordinator)
