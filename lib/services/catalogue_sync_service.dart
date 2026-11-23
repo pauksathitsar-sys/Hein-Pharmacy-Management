@@ -276,15 +276,48 @@ class CatalogueSyncService {
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
 
-    final result = Map<String, dynamic>.from(await client.rpc('sync_catalogue_bundle', params: {
-      'p_pharmacy_id': pharmacyId,
-      'p_device_id': deviceId,
-      'p_operation_id': operationId,
-      'p_suppliers': supplierPayload,
-      'p_products': productPayload,
-      'p_barcodes': barcodePayload,
-      'p_batches': batchPayload,
-    }) as Map);
+    Map<String, dynamic> result;
+    try {
+      result = Map<String, dynamic>.from(await client.rpc(
+        'sync_catalogue_bundle',
+        params: {
+          'p_pharmacy_id': pharmacyId,
+          'p_device_id': deviceId,
+          'p_operation_id': operationId,
+          'p_suppliers': supplierPayload,
+          'p_products': productPayload,
+          'p_barcodes': barcodePayload,
+          'p_batches': batchPayload,
+        },
+      ) as Map);
+    } on PostgrestException catch (error) {
+      // The server may reject initial seeding because batches already exist
+      // even when the client-side probe is hidden/empty under its read policy.
+      // On this exact closed-seed error, perform read-only identity/FK
+      // verification; never retry or mutate the Cloud catalogue.
+      final closedSeed = error.code == 'P0001' &&
+          error.message.contains(
+            'Cloud batches already exist; initial catalogue seed is closed',
+          );
+      if (!closedSeed) rethrow;
+      final matches = await _cloudCatalogueMatchesLocal(
+        client: client,
+        pharmacyId: pharmacyId,
+        suppliers: supplierPayload,
+        products: productPayload,
+        barcodes: barcodePayload,
+        batches: batchPayload,
+      );
+      if (!matches) {
+        throw StateError(
+          'Cloud Catalogue ထဲတွင် Batch ရှိပြီးသားဖြစ်သော်လည်း '
+          'Local UUID/ဆက်စပ်မှုများကို အပြည့်အဝ အတည်မပြုနိုင်ပါ။ '
+          'Cloud သို့မဟုတ် Local Data ကို မပြင်ဘဲ ရပ်ထားပါသည်။',
+        );
+      }
+      await _markSeedCompleted(db);
+      return {'status': 'already_present_verified'};
+    }
 
     final status = (result['status'] ?? '').toString();
     if (status == 'accepted' || status == 'already_applied') {
