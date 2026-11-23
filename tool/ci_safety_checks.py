@@ -348,8 +348,19 @@ class TransactionInputSafetyGuards(unittest.TestCase):
             "await _markSeedCompleted(db)",
         ]:
             self.assertIn(fragment, catalogue)
-        self.assertIn("Cloud Stock အခြေခံစာရင်း", catalogue)
-        self.assertNotIn("update public.batches", catalogue.lower())
+        verification = catalogue.split("Future<bool> _cloudCatalogueMatchesLocal(", 1)[1].split(
+            "Future<void> _markSeedCompleted(", 1
+        )[0]
+        for read_only_query in [
+            "from('suppliers')",
+            "from('products')",
+            "from('product_barcodes')",
+            "from('batches')",
+            ".select(",
+        ]:
+            self.assertIn(read_only_query, verification)
+        for mutation in [".insert(", ".update(", ".delete(", ".upsert(", ".rpc("]:
+            self.assertNotIn(mutation, verification)
 
     def test_expense_requires_category_and_positive_amount(self):
         body = self.database.split("Future<void> addExpense(", 1)[1].split("Future<List<Map<String, Object?>>> expenseHistory", 1)[0]
