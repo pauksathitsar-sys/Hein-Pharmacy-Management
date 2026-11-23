@@ -71,7 +71,7 @@ class CatalogueSyncService {
 
     final db = await DatabaseHelper.instance.database;
     final stateRows = await db.query('sync_state',
-        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+        where: 'key IN (?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'catalogue_seed_operation_uuid', 'catalogue_seed_completed_at']);
     final state = <String, String>{};
     for (final row in stateRows) {
       state[row['key'].toString()] = (row['value'] ?? '').toString();
@@ -123,6 +123,22 @@ class CatalogueSyncService {
       });
     }
 
+    final barcodeRows = await db.query('product_barcodes', orderBy: 'id');
+    final barcodePayload = <Map<String, dynamic>>[];
+    for (final row in barcodeRows) {
+      final localId = (row['id'] as num).toInt();
+      final id = (row['cloud_uuid'] ?? '').toString().trim();
+      final productId = productIds[(row['product_id'] as num).toInt()];
+      final barcode = (row['barcode'] ?? '').toString().trim();
+      if (id.isEmpty || productId == null || barcode.isEmpty) {
+        throw StateError('Barcode အချက်အလက် UUID/Product/Barcode မပြည့်စုံပါ (ID: $localId)');
+      }
+      barcodePayload.add({
+        'id': id, 'product_id': productId, 'barcode': barcode,
+        'kind': row['kind'] ?? 'manufacturer', 'created_at': row['created_at'],
+      });
+    }
+
     final batchPayload = <Map<String, dynamic>>[];
     for (final row in batches) {
       final localId = (row['id'] as num).toInt();
@@ -156,15 +172,37 @@ class CatalogueSyncService {
       });
     }
 
-    final operationId = const Uuid().v4();
-    final result = await client.rpc('sync_catalogue_bundle', params: {
+    // Persist the seed operation ID before the network request. If the server
+    // commits but the response is lost, the next attempt replays the exact same
+    // UUID and the RPC returns already_applied instead of seeding twice.
+    var operationId = (state['catalogue_seed_operation_uuid'] ?? '').trim();
+    if (operationId.isEmpty) {
+      operationId = const Uuid().v4();
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_operation_uuid',
+        'value': operationId,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+
+    final result = Map<String, dynamic>.from(await client.rpc('sync_catalogue_bundle', params: {
       'p_pharmacy_id': pharmacyId,
       'p_device_id': deviceId,
       'p_operation_id': operationId,
       'p_suppliers': supplierPayload,
       'p_products': productPayload,
+      'p_barcodes': barcodePayload,
       'p_batches': batchPayload,
-    });
-    return Map<String, dynamic>.from(result as Map);
+    }) as Map);
+
+    final status = (result['status'] ?? '').toString();
+    if (status == 'accepted' || status == 'already_applied') {
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_completed_at',
+        'value': DateTime.now().toUtc().toIso8601String(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    return result;
   }
 }
