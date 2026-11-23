@@ -685,7 +685,19 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     setState(() => catalogueUploading = true);
     try {
       final result = await AndroidCatalogueSeedService.instance.uploadInitialCatalogue();
+      if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
+        throw StateError('Catalogue Seed အောင်မြင်ကြောင်း အတည်မပြုနိုင်ပါ: ${result['status'] ?? 'unknown'}');
+      }
+      // Persist the UI completion marker only after the seed RPC confirms success.
+      // This is a local sync_state write; it does not modify Cloud data.
+      final completedAt = DateTime.now().toUtc().toIso8601String();
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_completed_at',
+        'value': completedAt,
+        'updated_at': completedAt,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
       if (!mounted) return;
+      setState(() => status['catalogue_seeded'] = true);
       final unresolved = (result['unresolved_supplier_names'] as num?)?.toInt() ?? 0;
       final message = 'Catalogue Upload အောင်မြင်ပါသည် • Supplier ' +
           (result['suppliers'] ?? '') .toString() + ' • ဆေး ' +
