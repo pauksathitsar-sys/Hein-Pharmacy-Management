@@ -324,6 +324,19 @@ class TransactionInputSafetyGuards(unittest.TestCase):
         service_body = catalogue.split("Future<void> updateBatchExpiryDates(", 1)[1].split("Future<Map<String, int>> preview(", 1)[0]
         self.assertIn("DatabaseHelper.instance.updateBatchExpiryDates(formatted)", service_body)
 
+    def test_catalogue_seed_retry_persists_operation_and_confirms_completion(self):
+        catalogue = (ROOT / "lib/services/catalogue_sync_service.dart").read_text(encoding="utf-8")
+        self.assert_fragments(catalogue, [
+            "catalogue_seed_operation_uuid",
+            "ConflictAlgorithm.replace",
+            "'p_barcodes': barcodePayload",
+            "status == 'accepted' || status == 'already_applied'",
+            "catalogue_seed_completed_at",
+        ])
+        coordinator = (ROOT / "lib/services/cloud_sync_coordinator.dart").read_text(encoding="utf-8")
+        self.assertIn("Catalogue Cloud Upload လုပ်ငန်းစဉ် မပြီးသေးပါ။", coordinator)
+        self.assertIn("catalogue_seed_completed_at", coordinator)
+
     def test_expense_requires_category_and_positive_amount(self):
         body = self.database.split("Future<void> addExpense(", 1)[1].split("Future<List<Map<String, Object?>>> expenseHistory", 1)[0]
         self.assertIn("category.trim().isEmpty", body)
