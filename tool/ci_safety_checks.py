@@ -338,6 +338,19 @@ class TransactionInputSafetyGuards(unittest.TestCase):
         self.assertIn("Catalogue Cloud Upload လုပ်ငန်းစဉ် မပြီးသေးပါ။", coordinator)
         self.assertIn("catalogue_seed_completed_at", coordinator)
 
+    def test_existing_cloud_catalogue_is_verified_read_only_before_seed_is_marked_complete(self):
+        catalogue = (ROOT / "lib/services/catalogue_sync_service.dart").read_text(encoding="utf-8")
+        for fragment in [
+            "_cloudCatalogueMatchesLocal",
+            "already_present_verified",
+            "Cloud Catalogue ရှိပြီးသားဖြစ်သော်လည်း Local UUID/ဆက်စပ်မှုများ",
+            "select('id,product_id,supplier_id')",
+            "await _markSeedCompleted(db)",
+        ]:
+            self.assertIn(fragment, catalogue)
+        self.assertIn("Cloud Stock အခြေခံစာရင်း", catalogue)
+        self.assertNotIn("update public.batches", catalogue.lower())
+
     def test_expense_requires_category_and_positive_amount(self):
         body = self.database.split("Future<void> addExpense(", 1)[1].split("Future<List<Map<String, Object?>>> expenseHistory", 1)[0]
         self.assertIn("category.trim().isEmpty", body)
