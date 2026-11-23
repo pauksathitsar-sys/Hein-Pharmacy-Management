@@ -64,6 +64,74 @@ class CatalogueSyncService {
     };
   }
 
+  Future<bool> _cloudCatalogueMatchesLocal({
+    required SupabaseClient client,
+    required String pharmacyId,
+    required List<Map<String, dynamic>> suppliers,
+    required List<Map<String, dynamic>> products,
+    required List<Map<String, dynamic>> barcodes,
+    required List<Map<String, dynamic>> batches,
+  }) async {
+    // Read-only identity/FK verification. Stock quantities and prices are
+    // deliberately excluded because Cloud may already contain later sales.
+    final cloudSuppliers = await client.from('suppliers')
+        .select('id,name').eq('pharmacy_id', pharmacyId);
+    final cloudProducts = await client.from('products')
+        .select('id,name_key').eq('pharmacy_id', pharmacyId);
+    final cloudBarcodes = await client.from('product_barcodes')
+        .select('id,product_id,barcode').eq('pharmacy_id', pharmacyId);
+    final cloudBatches = await client.from('batches')
+        .select('id,product_id,supplier_id').eq('pharmacy_id', pharmacyId);
+
+    Map<String, Map<String, String>> index(
+      List<Map<String, dynamic>> rows, String key, List<String> fields,
+    ) => {
+      for (final row in rows)
+        (row[key] ?? '').toString(): {
+          for (final field in fields)
+            field: (row[field] ?? '').toString().trim().toLowerCase(),
+        },
+    };
+
+    Map<String, Map<String, String>> cloudIndex(
+      List<dynamic> rows, String key, List<String> fields,
+    ) => {
+      for (final raw in rows)
+        (raw[key] ?? '').toString(): {
+          for (final field in fields)
+            field: (raw[field] ?? '').toString().trim().toLowerCase(),
+        },
+    };
+
+    bool same(Map<String, Map<String, String>> a,
+        Map<String, Map<String, String>> b) {
+      if (a.length != b.length) return false;
+      for (final entry in a.entries) {
+        if (entry.key.isEmpty || b[entry.key] == null ||
+            entry.value.toString() != b[entry.key].toString()) return false;
+      }
+      return true;
+    }
+
+    return same(index(suppliers, 'id', ['name']),
+            cloudIndex(cloudSuppliers, 'id', ['name'])) &&
+        same(index(products, 'id', ['name_key']),
+            cloudIndex(cloudProducts, 'id', ['name_key'])) &&
+        same(index(barcodes, 'id', ['product_id', 'barcode']),
+            cloudIndex(cloudBarcodes, 'id', ['product_id', 'barcode'])) &&
+        same(index(batches, 'id', ['product_id', 'supplier_id']),
+            cloudIndex(cloudBatches, 'id', ['product_id', 'supplier_id']));
+  }
+
+  Future<void> _markSeedCompleted(Database db) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await db.insert('sync_state', {
+      'key': 'catalogue_seed_completed_at',
+      'value': now,
+      'updated_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<Map<String, dynamic>> uploadCatalogue() async {
     final client = Supabase.instance.client;
     final user = client.auth.currentUser;
@@ -170,6 +238,29 @@ class CatalogueSyncService {
         'deleted_at': row['deleted_at'],
         'version': row['sync_version'] ?? 1,
       });
+    }
+
+    // If Cloud already has batches, never call the initial-seed RPC again.
+    // First prove the complete catalogue identity and FK mapping is identical.
+    final cloudBatchProbe = await client.from('batches').select('id')
+        .eq('pharmacy_id', pharmacyId).limit(1);
+    if (cloudBatchProbe.isNotEmpty) {
+      final matches = await _cloudCatalogueMatchesLocal(
+        client: client,
+        pharmacyId: pharmacyId,
+        suppliers: supplierPayload,
+        products: productPayload,
+        barcodes: barcodePayload,
+        batches: batchPayload,
+      );
+      if (!matches) {
+        throw StateError(
+          'Cloud Catalogue ရှိပြီးသားဖြစ်သော်လည်း Local UUID/ဆက်စပ်မှုများ '
+          'အပြည့်အဝ မကိုက်ညီပါ။ Data မပြင်ဘဲ စစ်ဆေးမှုကို ရပ်ထားပါသည်။',
+        );
+      }
+      await _markSeedCompleted(db);
+      return {'status': 'already_present_verified'};
     }
 
     // Persist the seed operation ID before the network request. If the server
