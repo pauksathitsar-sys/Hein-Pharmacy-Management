@@ -685,7 +685,9 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     setState(() => catalogueUploading = true);
     try {
       final result = await AndroidCatalogueSeedService.instance.uploadInitialCatalogue();
-      if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
+      if (result['status'] != 'accepted' &&
+          result['status'] != 'already_applied' &&
+          result['status'] != 'already_seeded_verified') {
         throw StateError('Catalogue Seed အောင်မြင်ကြောင်း အတည်မပြုနိုင်ပါ: ${result['status'] ?? 'unknown'}');
       }
       // Persist the UI completion marker only after the seed RPC confirms success.
@@ -699,13 +701,15 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       if (!mounted) return;
       setState(() => status['catalogue_seeded'] = true);
       final unresolved = (result['unresolved_supplier_names'] as num?)?.toInt() ?? 0;
-      final message = 'Catalogue Upload အောင်မြင်ပါသည် • Supplier ' +
-          (result['suppliers'] ?? '') .toString() + ' • ဆေး ' +
-          (result['products'] ?? '').toString() + ' • Barcode ' +
-          (result['barcodes'] ?? '').toString() + ' • Batch ' +
-          (result['batches'] ?? '').toString() +
-          (unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch ' +
-            unresolved.toString() + ' ခု (အမည် Snapshot သိမ်းထားသည်)' : '');
+      final message = result['status'] == 'already_seeded_verified'
+          ? 'Cloud Catalogue Seed အရင်က အောင်မြင်ပြီးသားဖြစ်ကြောင်း စစ်ဆေးအတည်ပြုပြီးပါပြီ။ ဒီဖုန်းမှာ ပြီးဆုံးကြောင်း မှတ်သားထားပါသည်။'
+          : 'Catalogue Upload အောင်မြင်ပါသည် • Supplier ' +
+              (result['suppliers'] ?? '').toString() + ' • ဆေး ' +
+              (result['products'] ?? '').toString() + ' • Barcode ' +
+              (result['barcodes'] ?? '').toString() + ' • Batch ' +
+              (result['batches'] ?? '').toString() +
+              (unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch ' +
+                unresolved.toString() + ' ခု (အမည် Snapshot သိမ်းထားသည်)' : '');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message), duration: const Duration(seconds: 12)),
       );
