@@ -287,7 +287,7 @@ class AndroidCatalogueSeedService {
       }
 
       final cloudBatchRows = await client.from('batches')
-          .select('id,source_key').eq('pharmacy_id', pharmacyId);
+          .select('id,source_key,product_id').eq('pharmacy_id', pharmacyId);
       final cloudBatchSourceKeys = <String, String>{
         for (final row in cloudBatchRows)
           if (_clean(row['source_key']).isNotEmpty)
@@ -302,6 +302,58 @@ class AndroidCatalogueSeedService {
             'Batch များကို မထပ်တင်စေရန် အရင်စစ်ဆေးပါ။',
           );
         }
+      }
+
+      // A previous build may have completed the initial seed before this device
+      // persisted its local completion marker. Verify identity/FK coverage using
+      // read-only Cloud queries; never retry the one-time seed into a non-empty
+      // catalogue, and never compare mutable stock quantities here.
+      final cloudSupplierIds = cloudSupplierRows
+          .map((row) => _clean(row['id'])).toSet();
+      final cloudProductById = <String, String>{
+        for (final row in cloudProductRows)
+          _clean(row['id']): _clean(row['name_key']),
+      };
+      final cloudBarcodeById = <String, Map<String, dynamic>>{
+        for (final row in cloudBarcodeRows)
+          _clean(row['id']): Map<String, dynamic>.from(row),
+      };
+      final cloudBatchById = <String, Map<String, dynamic>>{
+        for (final row in cloudBatchRows)
+          _clean(row['id']): Map<String, dynamic>.from(row),
+      };
+      final cloudCatalogueExists = cloudProductRows.isNotEmpty &&
+          cloudBatchRows.isNotEmpty;
+      final identityMatches = cloudCatalogueExists &&
+          suppliers.every((row) => cloudSupplierIds.contains(_clean(row['id']))) &&
+          products.every((row) =>
+              cloudProductById[_clean(row['id'])] == _clean(row['name_key'])) &&
+          barcodes.every((row) {
+            final remote = cloudBarcodeById[_clean(row['id'])];
+            return remote != null &&
+                _clean(remote['barcode']) == _clean(row['barcode']) &&
+                _clean(remote['product_id']) == _clean(row['product_id']);
+          }) &&
+          batches.every((row) {
+            final remote = cloudBatchById[_clean(row['id'])];
+            return remote != null &&
+                _clean(remote['product_id']) == _clean(row['product_id']);
+          });
+      if (identityMatches) {
+        final completedAt = DateTime.now().toUtc().toIso8601String();
+        await db.insert('sync_state', {
+          'key': 'catalogue_seed_completed_at',
+          'value': completedAt,
+          'updated_at': completedAt,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return {
+          'status': 'already_seeded_verified',
+          'suppliers': suppliers.length,
+          'products': products.length,
+          'barcodes': barcodes.length,
+          'batches': batches.length,
+          'unresolved_supplier_names': unresolvedSupplierNames,
+        };
       }
 
       var operationId = state['catalogue_seed_operation_uuid'] ?? '';
