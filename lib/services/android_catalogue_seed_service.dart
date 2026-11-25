@@ -427,6 +427,27 @@ class AndroidCatalogueSeedService {
         'p_batches': batches,
       });
       final result = Map<String, dynamic>.from(response as Map);
+
+      // The server may verify an existing Cloud catalogue without applying
+      // the local snapshot. Persist only this device's completion marker;
+      // leave all local outbox events, sync_status values and conflicts intact.
+      if (result['status'] == 'already_seeded_verified') {
+        final completedAt = DateTime.now().toUtc().toIso8601String();
+        await db.insert('sync_state', {
+          'key': 'catalogue_seed_completed_at',
+          'value': completedAt,
+          'updated_at': completedAt,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return {
+          ...result,
+          'local_suppliers': suppliers.length,
+          'local_products': products.length,
+          'local_barcodes': barcodes.length,
+          'local_batches': batches.length,
+          'unresolved_supplier_names': unresolvedSupplierNames,
+        };
+      }
+
       if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }
