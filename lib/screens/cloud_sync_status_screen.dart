@@ -261,6 +261,42 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         conflictRows = conflicts;
       });
       await _checkCompatibility(silent: true);
+      // Automatically verify an existing Cloud catalogue on page open.
+      // This method is read-only on Cloud and never invokes the seed RPC.
+      try {
+        final verification = await AndroidCatalogueSeedService.instance
+            .verifyExistingCatalogue();
+        final verificationStatus = (verification['status'] ?? '').toString();
+        if (verificationStatus == 'verified') {
+          final now = DateTime.now().toUtc().toIso8601String();
+          await db.insert('sync_state', {
+            'key': 'catalogue_seed_completed_at',
+            'value': now,
+            'updated_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          if (mounted) setState(() {
+            status['catalogue_seeded'] = true;
+            status['catalogue_seed_state'] = 'verified';
+            status['catalogue_seed_counts'] = verification;
+          });
+        } else if (verificationStatus == 'mismatch') {
+          if (mounted) setState(() {
+            // Existing Cloud catalogue: hide initial-upload action even if
+            // this device's IDs differ. Never retry the one-time seed.
+            status['catalogue_seeded'] = true;
+            status['catalogue_seed_state'] = 'mismatch';
+            status['catalogue_seed_counts'] = verification;
+          });
+        } else if (verificationStatus == 'empty') {
+          if (mounted) setState(() {
+            status['catalogue_seed_state'] = 'empty';
+            status['catalogue_seeded'] =
+                (state['catalogue_seed_completed_at'] ?? '').isNotEmpty;
+          });
+        }
+      } catch (_) {
+        // Keep the local completion marker/status if online verification fails.
+      }
     } catch (e) {
       if (mounted) setState(() { error = e.toString(); loading = false; });
     }
@@ -1227,13 +1263,27 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               'ရှိပြီးသား Cloud Stock ကို အစားမထိုးနိုင်ပါ။',
             ),
             const SizedBox(height: 12),
-            if (status['catalogue_seeded'] == true)
+            if (status['catalogue_seed_state'] == 'verified')
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.verified, color: Colors.green),
+                title: Text('Cloud Catalogue အောင်မြင်ပြီးပါပြီ — အလိုအလျောက် အတည်ပြုပြီး'),
+                subtitle: Text('ဒီ Device ၏ Catalogue UUID များ Cloud နှင့် ကိုက်ညီပါသည်။ Upload ခလုတ် မလိုအပ်ပါ။'),
+              )
+            else if (status['catalogue_seed_state'] == 'mismatch')
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
+                title: Text('Cloud Catalogue ရှိပြီးသား — UUID မကိုက်ညီပါ'),
+                subtitle: Text('Initial Upload ကို ပိတ်ထားပါသည်။ Stock မပြောင်းဘဲ Local/Cloud စာရင်းကို စစ်ဆေးညှိရန်လိုပါသည်။'),
+              )
+            else if (status['catalogue_seeded'] == true)
               const ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.check_circle, color: Colors.green),
-                title: Text('ဒီဖုန်းမှ Catalogue Seed အောင်မြင်ပြီးပါပြီ'),
+                title: Text('ဒီဖုန်းမှ Catalogue Seed ပြီးဆုံးကြောင်း မှတ်သားထားပါသည်'),
               )
-            else
+            else if (status['catalogue_seed_state'] == 'empty')
               FilledButton.icon(
                 onPressed: catalogueUploading || loading || status['reachable'] != true
                     ? null : _seedCatalogueNow,
@@ -1241,6 +1291,12 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.cloud_upload),
                 label: Text(catalogueUploading ? 'Catalogue Upload လုပ်နေသည်...' : 'Catalogue ကို Cloud သို့ Upload လုပ်ရန်'),
+              )
+            else
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.hourglass_top),
+                title: Text('Cloud Catalogue အခြေအနေကို အလိုအလျောက် စစ်ဆေးနေသည်...'),
               ),
           ],
         ))),
