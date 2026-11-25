@@ -196,7 +196,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       Future<int> count(String table) async =>
           Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')) ?? 0;
       final rows = await db.query('sync_state',
-          where: 'key IN (?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled', 'catalogue_seed_completed_at']);
+          where: 'key IN (?, ?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled', 'catalogue_seed_completed_at', 'catalogue_seed_operation_uuid']);
       final state = <String, String>{};
       for (final row in rows) { state[row['key'].toString()] = (row['value'] ?? '').toString(); }
       final client = Supabase.instance.client;
@@ -232,6 +232,11 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'email': user?.email ?? 'မဝင်ရသေးပါ',
           'pharmacy_id': state['pharmacy_id'] ?? '',
           'device_uuid': deviceId,
+          'catalogue_seeded': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty,
+          'catalogue_seed_state': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty
+              ? 'verified_local'
+              : ((state['catalogue_seed_operation_uuid'] ?? '').isNotEmpty
+                  ? 'existing_unknown' : 'checking'),
           'reachable': reachable,
           'remote_error': remoteError,
           'products': 0,
@@ -289,7 +294,14 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           });
         } else if (verificationStatus == 'empty') {
           if (mounted) setState(() {
-            status['catalogue_seed_state'] = 'empty';
+            // This device previously started/received a seed operation. An
+            // empty direct table read can be caused by Cloud read policies;
+            // never offer a second initial upload in that case.
+            final hadSeedAttempt =
+                (state['catalogue_seed_operation_uuid'] ?? '').isNotEmpty ||
+                (state['catalogue_seed_completed_at'] ?? '').isNotEmpty;
+            status['catalogue_seed_state'] =
+                hadSeedAttempt ? 'existing_unknown' : 'empty';
             status['catalogue_seeded'] =
                 (state['catalogue_seed_completed_at'] ?? '').isNotEmpty;
           });
@@ -1277,13 +1289,23 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                 title: Text('Cloud Catalogue ရှိပြီးသား — UUID မကိုက်ညီပါ'),
                 subtitle: Text('Initial Upload ကို ပိတ်ထားပါသည်။ Stock မပြောင်းဘဲ Local/Cloud စာရင်းကို စစ်ဆေးညှိရန်လိုပါသည်။'),
               )
-            else if (status['catalogue_seeded'] == true)
+            else if (status['catalogue_seed_state'] == 'verified_local' ||
+                status['catalogue_seeded'] == true)
               const ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.check_circle, color: Colors.green),
-                title: Text('ဒီဖုန်းမှ Catalogue Seed ပြီးဆုံးကြောင်း မှတ်သားထားပါသည်'),
+                title: Text('Catalogue Seed ပြီးဆုံးကြောင်း မှတ်သားထားပါသည်'),
               )
-            else if (status['catalogue_seed_state'] == 'empty')
+            else if (status['catalogue_seed_state'] == 'existing_unknown')
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.info_outline, color: Colors.orange),
+                title: Text('Catalogue Seed လုပ်ငန်းစဉ် ရှိပြီးသား — ထပ်မ Upload ပါ'),
+                subtitle: Text('Cloud အခြေအနေကို အတည်ပြုနေဆဲဖြစ်သည်။ Initial Upload ကို ပိတ်ထားပါသည်။'),
+              )
+            else if (status['catalogue_seed_state'] == 'empty' &&
+                status['reachable'] == true &&
+                status['remote_error'] == null)
               FilledButton.icon(
                 onPressed: catalogueUploading || loading || status['reachable'] != true
                     ? null : _seedCatalogueNow,
