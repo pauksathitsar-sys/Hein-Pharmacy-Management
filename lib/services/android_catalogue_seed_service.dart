@@ -75,6 +75,10 @@ class AndroidCatalogueSeedService {
     final barcodeById = {for (final r in remoteBarcodes) _clean(r['id']): r};
     final batchById = {for (final r in remoteBatches) _clean(r['id']): r};
     final matches =
+        localSuppliers.length == remoteSuppliers.length &&
+        localProducts.length == remoteProducts.length &&
+        localBarcodes.length == remoteBarcodes.length &&
+        localBatches.length == remoteBatches.length &&
         localSuppliers.every((r) => supplierIds.contains(_clean(r['cloud_uuid']))) &&
         localProducts.every((r) => productById[_clean(r['cloud_uuid'])] == _clean(r['name_key'])) &&
         localBarcodes.every((r) {
