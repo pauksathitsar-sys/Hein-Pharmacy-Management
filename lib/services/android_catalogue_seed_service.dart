@@ -44,9 +44,11 @@ class AndroidCatalogueSeedService {
     if (pharmacyId.isEmpty || deviceId.isEmpty) {
       return {'status': 'unavailable', 'reason': 'missing_device_identity'};
     }
+    // _load() has already authenticated and registered this device through
+    // register_pharmacy_device. Verify the device/pharmacy pair only here:
+    // some deployed devices schemas do not expose user_id in the readable row.
     final device = await client.from('devices').select('id')
-        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
-        .eq('user_id', user.id).maybeSingle();
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId).maybeSingle();
     if (device == null) {
       return {'status': 'unavailable', 'reason': 'device_not_registered'};
     }
