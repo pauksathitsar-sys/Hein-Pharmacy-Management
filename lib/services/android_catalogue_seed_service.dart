@@ -26,6 +26,74 @@ class AndroidCatalogueSeedService {
 
   String _key(String value) => value.trim().toLowerCase();
 
+  /// Read-only auto-check used when opening Cloud Sync. Never uploads or
+  /// changes Cloud rows. Returns verified, mismatch, empty, or unavailable.
+  Future<Map<String, dynamic>> verifyExistingCatalogue() async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) return {'status': 'unavailable', 'reason': 'not_logged_in'};
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{
+      for (final row in stateRows)
+        row['key'].toString(): (row['value'] ?? '').toString(),
+    };
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      return {'status': 'unavailable', 'reason': 'missing_device_identity'};
+    }
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId)
+        .eq('user_id', user.id).maybeSingle();
+    if (device == null) {
+      return {'status': 'unavailable', 'reason': 'device_not_registered'};
+    }
+    final remoteSuppliers = await client.from('suppliers')
+        .select('id').eq('pharmacy_id', pharmacyId);
+    final remoteProducts = await client.from('products')
+        .select('id,name_key').eq('pharmacy_id', pharmacyId);
+    final remoteBarcodes = await client.from('product_barcodes')
+        .select('id,barcode,product_id').eq('pharmacy_id', pharmacyId);
+    final remoteBatches = await client.from('batches')
+        .select('id,product_id').eq('pharmacy_id', pharmacyId);
+    final hasCloudCatalogue = remoteProducts.isNotEmpty || remoteBatches.isNotEmpty;
+    if (!hasCloudCatalogue) return {'status': 'empty'};
+    final localSuppliers = await db.query('suppliers', columns: ['cloud_uuid']);
+    final localProducts = await db.query('products', columns: ['cloud_uuid','name_key']);
+    final localBarcodes = await db.rawQuery('''
+      SELECT pb.cloud_uuid, pb.barcode, p.cloud_uuid AS product_uuid
+      FROM product_barcodes pb JOIN products p ON p.id=pb.product_id
+    ''');
+    final localBatches = await db.rawQuery('''
+      SELECT b.cloud_uuid, p.cloud_uuid AS product_uuid
+      FROM batches b JOIN products p ON p.id=b.product_id
+    ''');
+    final supplierIds = remoteSuppliers.map((r) => _clean(r['id'])).toSet();
+    final productById = {for (final r in remoteProducts) _clean(r['id']): _clean(r['name_key'])};
+    final barcodeById = {for (final r in remoteBarcodes) _clean(r['id']): r};
+    final batchById = {for (final r in remoteBatches) _clean(r['id']): r};
+    final matches =
+        localSuppliers.every((r) => supplierIds.contains(_clean(r['cloud_uuid']))) &&
+        localProducts.every((r) => productById[_clean(r['cloud_uuid'])] == _clean(r['name_key'])) &&
+        localBarcodes.every((r) {
+          final remote = barcodeById[_clean(r['cloud_uuid'])];
+          return remote != null && _clean(remote['barcode']) == _clean(r['barcode']) &&
+              _clean(remote['product_id']) == _clean(r['product_uuid']);
+        }) &&
+        localBatches.every((r) {
+          final remote = batchById[_clean(r['cloud_uuid'])];
+          return remote != null && _clean(remote['product_id']) == _clean(r['product_uuid']);
+        });
+    final counts = {
+      'products': localProducts.length, 'batches': localBatches.length,
+      'suppliers': localSuppliers.length, 'barcodes': localBarcodes.length,
+    };
+    return {'status': matches ? 'verified' : 'mismatch', ...counts,
+      'cloud_products': remoteProducts.length, 'cloud_batches': remoteBatches.length};
+  }
+
   Future<Map<String, dynamic>> uploadInitialCatalogue() async {
     if (_running) return {'status': 'busy'};
     _running = true;
