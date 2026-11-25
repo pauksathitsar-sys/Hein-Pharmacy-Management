@@ -356,6 +356,36 @@ class AndroidCatalogueSeedService {
         };
       }
 
+      // Never invoke the one-time seed RPC when Cloud already contains any
+      // catalogue batches. A mismatch must be diagnosed/reconciled separately;
+      // retrying the seed only returns P0001 and risks accidental duplication
+      // if the server-side guard changes in the future.
+      if (cloudBatchRows.isNotEmpty) {
+        final unmatchedProducts = products.where((row) =>
+            cloudProductById[_clean(row['id'])] != _clean(row['name_key'])).length;
+        final unmatchedBatches = batches.where((row) {
+          final remote = cloudBatchById[_clean(row['id'])];
+          return remote == null ||
+              _clean(remote['product_id']) != _clean(row['product_id']);
+        }).length;
+        final unmatchedBarcodes = barcodes.where((row) {
+          final remote = cloudBarcodeById[_clean(row['id'])];
+          return remote == null ||
+              _clean(remote['barcode']) != _clean(row['barcode']) ||
+              _clean(remote['product_id']) != _clean(row['product_id']);
+        }).length;
+        throw StateError(
+          'Cloud Catalogue ရှိပြီးသားဖြစ်သော်လည်း Local/Cloud UUID မကိုက်ညီပါ။ '
+          'Initial Catalogue Upload ကို ထပ်မခေါ်ထားပါ။ '
+          'Local Product: ${products.length}, Cloud Product: ${cloudProductRows.length}, '
+          'မကိုက်ညီ Product: $unmatchedProducts; '
+          'Local Batch: ${batches.length}, Cloud Batch: ${cloudBatchRows.length}, '
+          'မကိုက်ညီ Batch: $unmatchedBatches; '
+          'မကိုက်ညီ Barcode: $unmatchedBarcodes။ '
+          'Cloud/Local စာရင်းကို read-only စစ်ဆေးပြီးမှ ဆက်လုပ်ရန်လိုသည်။',
+        );
+      }
+
       var operationId = state['catalogue_seed_operation_uuid'] ?? '';
       final storedOutboxBoundary = state['catalogue_seed_outbox_max_id'];
       if (operationId.isEmpty) {
