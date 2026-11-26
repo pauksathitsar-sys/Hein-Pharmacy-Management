@@ -245,7 +245,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'outbox': 0,
           'pending': pending,
           'conflicts': 0,
-          'catalogue_seeded': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty,
         };
         loading = false;
       });
