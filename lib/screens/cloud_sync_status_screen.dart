@@ -9,6 +9,7 @@ import '../database/database_helper.dart';
 import '../services/cloud_sync_coordinator.dart';
 import '../services/android_cloud_pull_service.dart';
 import '../services/android_catalogue_seed_service.dart';
+import '../services/android_batch_recovery_service.dart';
 import '../services/cloud_data_compatibility_service.dart';
 import 'cloud_mismatch_repair_screen.dart';
 
@@ -26,6 +27,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   bool catalogueUploading = false;
+  bool batchRecoveryRunning = false;
   bool replacingLocalData = false;
   bool compatibilityLoading = false;
   Map<String, dynamic> compatibilityReport = {};
@@ -333,6 +335,46 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           SnackBar(content: Text('Data ကိုက်ညီမှု စစ်ဆေးမရပါ: $e')),
         );
       }
+    }
+  }
+
+  Future<void> _recoverMissingBatchesNow() async {
+    if (batchRecoveryRunning || loading || status['reachable'] != true) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cloud တွင် ပျောက်နေသော Stock Batch များ ပြန်တင်မည်'),
+        content: const Text(
+          'Local Stock Batch များထဲမှ Cloud တွင် UUID မရှိသေးသော Batch များကိုသာ ထည့်ပါမည်။ '
+          'Cloud ရှိပြီးသား Batch ၏ Qty၊ ဈေးနှုန်းနှင့် သက်တမ်းကုန်ရက်ကို မပြောင်းပါ။ '
+          'Expired Batch နှင့် Qty 0 Batch များလည်း ပါဝင်မည်။',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('မလုပ်တော့ပါ')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('စတင်မည်')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => batchRecoveryRunning = true);
+    try {
+      final result = await AndroidBatchRecoveryService.instance.recoverMissingBatches();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Batch Recovery: ${result['status']} • အသစ် ${result['inserted'] ?? 0} • ရှိပြီးသား ${result['already_present'] ?? 0}'),
+        duration: const Duration(seconds: 8),
+      ));
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Batch Recovery မအောင်မြင်ပါ: $e'),
+          duration: const Duration(seconds: 10)),
+      );
+    } finally {
+      if (mounted) setState(() => batchRecoveryRunning = false);
     }
   }
 
@@ -1257,6 +1299,23 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                   : const Icon(Icons.sync),
               label: Text(syncing ? 'Sync လုပ်နေသည်...' : 'လုံခြုံသော Data များ Sync လုပ်ရန်'),
             ),
+          ],
+        ))),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('ပျောက်နေသော Stock Batch ပြန်တင်ခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Cloud တွင် မရှိသေးသော Batch UUID များကိုသာ ထည့်ပါမည်။ Cloud ရှိပြီးသား Stock Qty ကို မပြောင်းပါ။ Expired နှင့် Qty 0 Batch များလည်း ပါဝင်ပါမည်။'),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: batchRecoveryRunning || loading || status['reachable'] != true ? null : _recoverMissingBatchesNow,
+              icon: batchRecoveryRunning
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.playlist_add),
+              label: Text(batchRecoveryRunning ? 'Batch စာရင်း ပြန်တင်နေသည်...' : 'ပျောက်နေသော Batch များ ပြန်တင်ရန်'),
+            ),
+            const Text('စတင်မီ အတည်ပြုချက်တောင်းမည်။ Cloud ရှိပြီးသား Batch ကို overwrite မလုပ်ပါ။', style: TextStyle(fontSize: 12)),
           ],
         ))),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
