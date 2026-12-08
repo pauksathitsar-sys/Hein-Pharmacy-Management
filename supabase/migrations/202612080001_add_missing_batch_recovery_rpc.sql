@@ -71,6 +71,15 @@ begin
     raise exception 'invalid_or_duplicate_batch_rows' using errcode = '22023';
   end if;
 
+  if exists (
+    select 1
+    from jsonb_to_recordset(p_batches) as x(id uuid)
+    join public.batches b on b.id = x.id
+    where b.pharmacy_id <> p_pharmacy_id
+  ) then
+    raise exception 'batch_uuid_belongs_to_another_pharmacy' using errcode = '23505';
+  end if;
+
   -- Reject a reused source key belonging to a different Cloud UUID.
   if exists (
     select 1
