@@ -9,6 +9,11 @@ class AndroidBatchRecoveryService {
 
   String _clean(Object? value) => (value ?? '').toString().trim();
 
+  String _stamp(Object? value) {
+    final parsed = DateTime.tryParse(_clean(value));
+    return (parsed ?? DateTime.now()).toUtc().toIso8601String();
+  }
+
   Future<Map<String, dynamic>> recoverMissingBatches() async {
     if (_running) return {'status': 'busy'};
     _running = true;
@@ -85,7 +90,7 @@ class AndroidBatchRecoveryService {
             'qty': qty, 'expiry_date': _clean(row['expiry_date']).isEmpty ? null : _clean(row['expiry_date']),
             'supplier_id': null, 'supplier_name_snapshot': supplierName,
             'source_key': _clean(row['source_key']).isEmpty ? null : _clean(row['source_key']),
-            'created_at': row['created_at'], 'updated_at': row['sync_updated_at'] ?? row['created_at'],
+            'created_at': _stamp(row['created_at']), 'updated_at': _stamp(row['sync_updated_at'] ?? row['created_at']),
             'deleted_at': row['deleted_at'], 'version': row['sync_version'] ?? 1,
           });
         } else {
