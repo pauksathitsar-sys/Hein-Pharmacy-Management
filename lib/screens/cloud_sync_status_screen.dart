@@ -814,6 +814,99 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     }
   }
 
+  Future<void> _resolveVerifiedBatchConflicts() async {
+    if (batchRecoveryRunning) return;
+    final pharmacyId = (status['pharmacy_id'] ?? '').toString();
+    final client = Supabase.instance.client;
+    if (pharmacyId.isEmpty || client.auth.currentUser == null) {
+      setState(() => error = 'Cloud Login / Pharmacy ID မပြည့်စုံပါ');
+      return;
+    }
+    setState(() { batchRecoveryRunning = true; error = null; });
+    var resolved = 0;
+    var skipped = 0;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final conflicts = await db.query('sync_conflicts',
+        where: "resolved_at IS NULL AND entity_type = 'batches'", orderBy: 'id ASC');
+      final candidates = <String>{};
+      for (final conflict in conflicts) {
+        final uuid = (conflict['entity_uuid'] ?? '').toString();
+        if (uuid.isEmpty) { skipped++; continue; }
+        final outbox = await db.query('sync_outbox',
+          columns: ['last_error'], where: "entity_type = 'batches' AND entity_uuid = ? AND status = 'conflict'",
+          whereArgs: [uuid], orderBy: 'id DESC', limit: 1);
+        if (outbox.isEmpty) { skipped++; continue; }
+        try {
+          final decoded = jsonDecode((outbox.first['last_error'] ?? '').toString());
+          if (decoded is Map && decoded['reason'] == 'batch_not_found_or_deleted') {
+            candidates.add(uuid);
+          } else { skipped++; }
+        } catch (_) { skipped++; }
+      }
+      final ids = candidates.toList();
+      final cloudById = <String, Map<String, dynamic>>{};
+      for (var start = 0; start < ids.length; start += 100) {
+        final chunk = ids.skip(start).take(100).toList();
+        final rows = await client.from('batches')
+          .select('id,product_id,qty,buying_cost,selling_price,expiry_date,supplier_name_snapshot,deleted_at')
+          .eq('pharmacy_id', pharmacyId).inFilter('id', chunk);
+        for (final row in rows) {
+          final map = Map<String, dynamic>.from(row);
+          cloudById[(map['id'] ?? '').toString()] = map;
+        }
+      }
+      bool sameNumber(Object? a, Object? b) {
+        if (a == null || b == null) return a == null && b == null;
+        final x = double.tryParse(a.toString());
+        final y = double.tryParse(b.toString());
+        return x != null && y != null && (x - y).abs() < 0.000001;
+      }
+      final now = DateTime.now().toUtc().toIso8601String();
+      for (final uuid in ids) {
+        final localRows = await db.rawQuery('''
+          SELECT b.*, p.cloud_uuid AS product_uuid
+          FROM batches b JOIN products p ON p.id = b.product_id
+          WHERE b.cloud_uuid = ? AND b.deleted_at IS NULL LIMIT 2
+        ''', [uuid]);
+        final cloud = cloudById[uuid];
+        if (localRows.length != 1 || cloud == null || cloud['deleted_at'] != null) {
+          skipped++; continue;
+        }
+        final local = localRows.first;
+        final productUuid = (local['product_uuid'] ?? '').toString();
+        final localExpiry = (local['expiry_date'] ?? '').toString().trim();
+        final cloudExpiry = (cloud['expiry_date'] ?? '').toString().trim();
+        final localSupplier = (local['supplier'] ?? '').toString().trim().toLowerCase();
+        final cloudSupplier = (cloud['supplier_name_snapshot'] ?? '').toString().trim().toLowerCase();
+        final matches = productUuid.isNotEmpty && productUuid == (cloud['product_id'] ?? '').toString() &&
+          sameNumber(local['qty'], cloud['qty']) &&
+          sameNumber(local['buying_cost'], cloud['buying_cost']) &&
+          sameNumber(local['selling_price'], cloud['selling_price']) &&
+          (localExpiry.isEmpty ? cloudExpiry.isEmpty : localExpiry.substring(0, 10) == cloudExpiry.substring(0, 10)) &&
+          localSupplier == cloudSupplier;
+        if (!matches) { skipped++; continue; }
+        await db.transaction((txn) async {
+          await txn.update('sync_outbox', {'status': 'synced', 'last_error': null},
+            where: "entity_type = 'batches' AND entity_uuid = ? AND status = 'conflict'", whereArgs: [uuid]);
+          await txn.update('sync_conflicts', {'resolved_at': now},
+            where: "entity_type = 'batches' AND entity_uuid = ? AND resolved_at IS NULL AND reason = 'batch_not_found_or_deleted'",
+            whereArgs: [uuid]);
+          await txn.update('batches', {'sync_status': 'synced'},
+            where: 'cloud_uuid = ?', whereArgs: [uuid]);
+        });
+        resolved++;
+      }
+      await _load();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('အတည်ပြုပြီး ဖြေရှင်း: $resolved ခု • မကိုက်ညီ/မတွေ့၍ ချန်ထား: $skipped ခု')));
+    } catch (e) {
+      if (mounted) setState(() => error = 'Batch Conflict ပြန်လည်စစ်ဆေးမှု မအောင်မြင်ပါ: $e');
+    } finally {
+      if (mounted) setState(() => batchRecoveryRunning = false);
+    }
+  }
+
   Future<void> _runAllDiagnostics() async {
     if (runningDiagnostics) return;
     setState(() => runningDiagnostics = true);
@@ -1387,6 +1480,17 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text('မဖြေရှင်းရသေးသော Conflict ${status['conflicts'] ?? 0} ခု • နောက်ဆုံး Conflict History ${conflictRows.length} ခုကို ပြသထားသည်။ Data တူညီကြောင်း အတည်ပြုပြီးမှသာ အဟောင်းကို ဖြေရှင်းပြီးအဖြစ် သတ်မှတ်သည်။'),
+            OutlinedButton.icon(
+              onPressed: batchRecoveryRunning || loading || status['reachable'] != true
+                  ? null : _resolveVerifiedBatchConflicts,
+              icon: batchRecoveryRunning
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.verified_outlined),
+              label: Text(batchRecoveryRunning
+                  ? 'Batch Conflict များကို Cloud နှင့် တိုက်စစ်နေသည်...'
+                  : 'Cloud နှင့်ကိုက်ညီသော Batch Conflict များကိုသာ ဖြေရှင်းရန်'),
+            ),
+            const SizedBox(height: 8),
             if (conflictRows.isEmpty)
               const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Conflict မှတ်တမ်း မရှိသေးပါ။'))
             else
