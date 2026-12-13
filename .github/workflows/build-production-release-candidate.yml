@@ -201,6 +201,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Add Git for Windows unzip utility to PATH
+        shell: pwsh
+        run: |
+          $gitUsrBin = Join-Path $env:ProgramFiles "Git\usr\bin"
+          $unzip = Join-Path $gitUsrBin "unzip.exe"
+          if (-not (Test-Path $unzip)) {
+            throw "Git for Windows unzip utility was not found at $unzip"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $gitUsrBin
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
