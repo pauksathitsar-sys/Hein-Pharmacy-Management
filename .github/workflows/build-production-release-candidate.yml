@@ -201,15 +201,32 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Add Git for Windows unzip utility to PATH
+      - name: Provide unzip compatibility for Flutter setup
         shell: pwsh
         run: |
-          $gitUsrBin = Join-Path $env:ProgramFiles "Git\usr\bin"
-          $unzip = Join-Path $gitUsrBin "unzip.exe"
-          if (-not (Test-Path $unzip)) {
-            throw "Git for Windows unzip utility was not found at $unzip"
+          $shimDir = Join-Path $env:RUNNER_TEMP "unzip-shim"
+          New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+          @'
+          @echo off
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0unzip.ps1" %*
+          exit /b %ERRORLEVEL%
+          '@ | Set-Content -Path (Join-Path $shimDir "unzip.cmd") -Encoding ASCII
+          @'
+          $archive = $null
+          $destination = "."
+          for ($i = 0; $i -lt $args.Count; $i++) {
+            switch -Regex ($args[$i]) {
+              '^-d$' { $i++; if ($i -lt $args.Count) { $destination = $args[$i] }; continue }
+              '^-o$|^-q$|^-qq$' { continue }
+              default { if (-not $archive) { $archive = $args[$i] } }
+            }
           }
-          Add-Content -Path $env:GITHUB_PATH -Value $gitUsrBin
+          if (-not $archive) { throw "unzip shim: archive argument is missing" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          '@ | Set-Content -Path (Join-Path $shimDir "unzip.ps1") -Encoding UTF8
+          Add-Content -Path $env:GITHUB_PATH -Value $shimDir
+          Write-Host "Installed unzip compatibility shim backed by PowerShell Expand-Archive."
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
