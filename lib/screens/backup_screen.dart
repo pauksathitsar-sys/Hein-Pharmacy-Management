@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../database/database_helper.dart';
 
 class BackupScreen extends StatefulWidget {
@@ -118,6 +120,76 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
+  Future<void> exportCloudToMasterTemplateExcel() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final stateRows = await db.query(
+        'sync_state',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: ['pharmacy_id'],
+        limit: 1,
+      );
+      final pharmacyId = stateRows.isNotEmpty
+          ? (stateRows.first['value'] ?? '').toString().trim()
+          : '';
+      if (pharmacyId.isEmpty) {
+        throw Exception('Cloud ဆေးဆိုင်ကို ဒီဖုန်းမှာ ချိတ်ဆက်ထားခြင်း မရှိပါ');
+      }
+      final client = Supabase.instance.client;
+      if (client.auth.currentSession == null) {
+        throw Exception('Cloud Login ဝင်ပြီးမှ Excel ထုတ်ယူပါ');
+      }
+
+      final response = await client.functions.invoke(
+        'excel-sync',
+        body: {'action': 'generate', 'pharmacy_id': pharmacyId},
+      );
+      final data = response.data;
+      if (response.status < 200 || response.status >= 300 ||
+          data is! Map || data['success'] != true) {
+        final message = data is Map
+            ? (data['error'] ?? 'Cloud Excel ဖန်တီးမရပါ').toString()
+            : 'Cloud Excel ဖန်တီးမရပါ';
+        throw Exception(message);
+      }
+      final storagePath = (data['path'] ?? '').toString();
+      if (storagePath.isEmpty) {
+        throw Exception('Cloud မှ Excel ဖိုင်လမ်းကြောင်း မရရှိပါ');
+      }
+
+      final bytes = await client.storage
+          .from('pharmacy-excel')
+          .download(storagePath);
+      final stamp = DateTime.now().toIso8601String().substring(0, 10);
+      final saved = await FilePicker.platform.saveFile(
+        dialogTitle: 'Cloud Data ကို မူရင်း Excel Template အတိုင်း သိမ်းရန်',
+        fileName: 'Hein_Pharmacy_Cloud_Template_$stamp.xlsx',
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 7),
+        content: Text(saved == null
+            ? 'Excel ဖိုင် သိမ်းခြင်း ပယ်ဖျက်လိုက်သည်'
+            : 'Cloud Data ကို မူရင်း Excel Template အတိုင်း ထုတ်ယူပြီးပါပြီ'),
+      ));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 9),
+            content: Text('Cloud Excel ထုတ်ယူမရပါ: $e'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> restoreBackup() async {
     if (busy) return;
     final picked = await FilePicker.platform.pickFiles(
@@ -216,6 +288,15 @@ class _BackupScreenState extends State<BackupScreen> {
                 subtitle: const Text('ဆေးစာရင်း၊ Supplier၊ အဝယ်/အရောင်း၊ Stock၊ အသုံးစရိတ် စသည်တို့ကို Sheet ခွဲ၍ .xlsx ဖိုင်တစ်ခုတည်းတွင် သိမ်းပါ'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: busy ? null : exportAllDataToExcel,
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.cloud_download_outlined),
+                title: const Text('Cloud မှ မူရင်း Excel Template အတိုင်း ထုတ်ယူရန်'),
+                subtitle: const Text('Cloud Data များကို မူရင်း Excel Template ထဲသို့ ပြန်ထည့်ပြီး .xlsx ဖိုင်အဖြစ် သိမ်းပါ'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy ? null : exportCloudToMasterTemplateExcel,
               ),
             ),
             Card(

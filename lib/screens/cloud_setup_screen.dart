@@ -86,10 +86,17 @@ class _CloudSetupGateState extends State<CloudSetupGate> with WidgetsBindingObse
 
   Future<void> _checkAccount() async {
     try {
+      final db = await DatabaseHelper.instance.database;
+      // Neutralize the legacy destructive-reset flag without touching business data.
+      await db.update(
+        'sync_state',
+        {'value': 'false', 'updated_at': DateTime.now().toUtc().toIso8601String()},
+        where: 'key = ? AND value = ?',
+        whereArgs: ['fresh_start_required', 'true'],
+      );
       // Read the last successfully authenticated pharmacy identity locally
       // before making any network request. This lets an already-registered
       // device open its local database while offline.
-      final db = await DatabaseHelper.instance.database;
       final cachedRows = await db.query(
         'sync_state',
         columns: ['key', 'value'],
@@ -436,3 +443,4 @@ class _AccountScreenState extends State<_AccountScreen> {
     );
   }
 }
+

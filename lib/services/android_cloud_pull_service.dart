@@ -23,7 +23,13 @@ class AndroidCloudPullService {
     _running = true;
     var received = 0;
     var updated = 0;
+    var relinked = 0;
     var conflicts = 0;
+    String normalized(Object? value) {
+      if (value == null) return '';
+      if (value is num) return value.toDouble().toStringAsFixed(6);
+      return value.toString().trim();
+    }
     try {
       final client = Supabase.instance.client;
       final user = client.auth.currentUser;
@@ -95,20 +101,167 @@ class AndroidCloudPullService {
                 table,
                 where: uniqueWhere,
                 whereArgs: [uniqueValue],
-                limit: 1,
+                limit: 2,
               );
-              final duplicate = duplicateRows.isEmpty ? null : duplicateRows.first;
+              final duplicate = duplicateRows.length == 1 ? duplicateRows.first : null;
 
               final localSyncStatus = (local?['sync_status'] ?? 'local').toString();
               if (local != null && localSyncStatus != 'synced') {
+                // Excel re-import can mark an unchanged catalogue row as
+                // pending even though it already has the same Cloud UUID and
+                // identical values. Do not report that harmless state as a
+                // conflict. Only acknowledge it when every business field
+                // matches, the product version matches, and no queued write
+                // exists for this entity. Real local edits remain protected.
+                final fields = table == 'suppliers'
+                    ? const ['name', 'phone', 'address', 'note']
+                    : const ['name', 'name_key', 'barcode', 'min_stock'];
+                final exactMatch = fields.every((field) =>
+                    normalized(local[field]) == normalized(remote[field]));
+                final queuedWrites = await txn.query(
+                  'sync_outbox',
+                  columns: ['id', 'operation', 'payload', 'status'],
+                  where: 'entity_type = ? AND entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                  whereArgs: [table, cloudId, 'pending', 'failed', 'in_progress', 'conflict'],
+                );
+                final localVersion =
+                    (local['sync_version'] as num?)?.toInt() ?? 1;
+                final remoteVersion =
+                    (remote['version'] as num?)?.toInt() ?? 1;
+                final versionMatches =
+                    table == 'suppliers' || localVersion == remoteVersion;
+
+                // Excel re-imports and older app versions may have queued an
+                // unchanged row. A queue entry is safe to acknowledge only if
+                // every outstanding operation is an upsert whose stored
+                // business fields exactly match both Local and Cloud. Never
+                // auto-ack an in-progress write or a queued delete.
+                var queuedSnapshotMatches = queuedWrites.isNotEmpty;
+                for (final queued in queuedWrites) {
+                  if (queued['status'] == 'in_progress' ||
+                      queued['operation'] != 'upsert') {
+                    queuedSnapshotMatches = false;
+                    break;
+                  }
+                  try {
+                    final payload = Map<String, dynamic>.from(
+                      jsonDecode((queued['payload'] ?? '').toString()) as Map,
+                    );
+                    final matches = fields.every((field) =>
+                        normalized(payload[field]) == normalized(remote[field]));
+                    if (!matches) {
+                      queuedSnapshotMatches = false;
+                      break;
+                    }
+                  } catch (_) {
+                    queuedSnapshotMatches = false;
+                    break;
+                  }
+                }
+
+                if (exactMatch &&
+                    ((versionMatches && queuedWrites.isEmpty) ||
+                        queuedSnapshotMatches)) {
+                  if (queuedSnapshotMatches) {
+                    final queuedIds = queuedWrites
+                        .map((row) => (row['id'] as num).toInt())
+                        .toList();
+                    final placeholders =
+                        List.filled(queuedIds.length, '?').join(',');
+                    await txn.rawUpdate(
+                      "UPDATE sync_outbox SET status = 'synced', last_error = NULL WHERE id IN ($placeholders)",
+                      queuedIds,
+                    );
+                  }
+                  // Close only historical conflicts whose saved Local and
+                  // Cloud snapshots are both identical to the current Cloud
+                  // business fields. Leave genuine data mismatches unresolved.
+                  final openConflicts = await txn.query(
+                    'sync_conflicts',
+                    columns: ['id', 'local_payload', 'server_payload'],
+                    where: 'entity_type = ? AND entity_uuid = ? AND resolved_at IS NULL',
+                    whereArgs: [table, cloudId],
+                  );
+                  for (final conflict in openConflicts) {
+                    try {
+                      final localSnapshot = Map<String, dynamic>.from(
+                        jsonDecode((conflict['local_payload'] ?? '').toString()) as Map,
+                      );
+                      final serverSnapshot = Map<String, dynamic>.from(
+                        jsonDecode((conflict['server_payload'] ?? '').toString()) as Map,
+                      );
+                      final snapshotsMatch = fields.every((field) =>
+                          normalized(localSnapshot[field]) == normalized(remote[field]) &&
+                          normalized(serverSnapshot[field]) == normalized(remote[field]));
+                      if (snapshotsMatch) {
+                        await txn.update('sync_conflicts', {
+                          'resolved_at': DateTime.now().toUtc().toIso8601String(),
+                        }, where: 'id = ?', whereArgs: [conflict['id']]);
+                      }
+                    } catch (_) {
+                      // Malformed/legacy conflict snapshots must remain visible
+                      // for manual review.
+                    }
+                  }
+                  await txn.update(table, {
+                    'sync_status': 'synced',
+                    'sync_version': remoteVersion,
+                    'sync_updated_at': remote['updated_at']?.toString(),
+                  }, where: 'id = ?', whereArgs: [local['id']]);
+                  updated++;
+                  return;
+                }
                 await _recordConflict(txn, table, cloudId, local, remote,
-                    'Local data သည် $localSyncStatus အခြေအနေဖြစ်သောကြောင့် Cloud data ကို မအစားထိုးပါ');
+                    'Local data သည် $localSyncStatus အခြေအနေဖြစ်ပြီး Cloud နှင့် အချက်အလက်/Version မတူညီခြင်း သို့မဟုတ် Sync Queue ရှိနေခြင်းကြောင့် Cloud data ကို မအစားထိုးပါ');
                 conflicts++;
                 return;
               }
               if (local == null && duplicate != null) {
+                // A legacy device may already contain the exact Cloud catalogue
+                // row under a temporary/local UUID. Re-link its identity only
+                // when every business field is identical and no queued edit or
+                // existing Cloud row owns the old UUID. Keep the local PK so
+                // batches and historical foreign keys remain intact.
+                final oldUuid = (duplicate['cloud_uuid'] ?? '').toString().trim();
+                final pending = oldUuid.isEmpty
+                    ? const <Map<String, Object?>>[]
+                    : await txn.query(
+                        'sync_outbox',
+                        columns: ['id'],
+                        where: 'entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                        whereArgs: [oldUuid, 'pending', 'failed', 'in_progress', 'conflict'],
+                        limit: 1,
+                      );
+                final oldCloudRow = oldUuid.isEmpty
+                    ? null
+                    : await client.from(table).select('id')
+                        .eq('id', oldUuid).eq('pharmacy_id', pharmacyId)
+                        .maybeSingle();
+                final fields = table == 'suppliers'
+                    ? const ['name', 'phone', 'address', 'note']
+                    : const ['name', 'name_key', 'barcode', 'min_stock'];
+                final exactMatch = fields.every((field) =>
+                    normalized(duplicate[field]) == normalized(remote[field]));
+                if (pending.isEmpty && oldCloudRow == null && exactMatch) {
+                  await txn.update(table, {
+                    'cloud_uuid': cloudId,
+                    'sync_version': (remote['version'] as num?)?.toInt() ?? 1,
+                    'sync_status': 'synced',
+                    'sync_updated_at': remote['updated_at']?.toString(),
+                  }, where: 'id = ?', whereArgs: [duplicate['id']]);
+                  relinked++;
+                  return;
+                }
                 await _recordConflict(txn, table, cloudId, duplicate, remote,
-                    'တူညီသောအမည်/Name Key ဖြင့် Local မှတ်တမ်း ရှိနေသည်');
+                    duplicateRows.length > 1
+                        ? 'တူညီသောအမည်ဖြင့် Local မှတ်တမ်းများ အများအပြားရှိသည်'
+                        : 'Local/Cloud အချက်အလက် မတူညီခြင်း၊ Sync Queue ရှိခြင်း သို့မဟုတ် Cloud UUID အဟောင်းကို အသုံးပြုနေခြင်းကြောင့် အလိုအလျောက် မချိတ်ဆက်ပါ');
+                conflicts++;
+                return;
+              }
+              if (local == null && duplicateRows.length > 1) {
+                await _recordConflict(txn, table, cloudId, duplicateRows.first, remote,
+                    'တူညီသောအမည်ဖြင့် Local မှတ်တမ်းများ အများအပြားရှိသည်');
                 conflicts++;
                 return;
               }
@@ -163,6 +316,7 @@ class AndroidCloudPullService {
         'status': 'completed',
         'received': received,
         'updated': updated,
+        'relinked': relinked,
         'conflicts': conflicts,
       };
     } finally {
@@ -173,7 +327,7 @@ class AndroidCloudPullService {
 
   /// Pulls manufacturer/internal barcode mappings after products are available.
   /// Local pending edits are preserved and surfaced as explicit conflicts.
-  Future<Map<String, dynamic>> pullProductBarcodes({int pageSize = 200}) async {
+  Future<Map<String, dynamic>> pullProductBarcodes({int pageSize = 200, bool allowLegacyRelink = false}) async {
     final client = Supabase.instance.client;
     final user = client.auth.currentUser;
     if (user == null) throw StateError('Cloud အကောင့် Login ဝင်ထားရန် လိုအပ်သည်');
@@ -194,7 +348,7 @@ class AndroidCloudPullService {
         .eq('user_id', user.id).maybeSingle();
     if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
 
-    var received = 0, inserted = 0, updated = 0, conflicts = 0;
+    var received = 0, inserted = 0, updated = 0, relinked = 0, conflicts = 0;
     var offset = 0;
     while (true) {
       final List<dynamic> rows = await client.from('product_barcodes')
@@ -235,8 +389,38 @@ class AndroidCloudPullService {
             return;
           }
           if (duplicate != null && duplicate['cloud_uuid'] != cloudId) {
+            // Older Local databases may have generated a temporary cloud_uuid
+            // for a barcode row before that same barcode was uploaded elsewhere.
+            // Re-link only an exact same-product/same-kind row with no pending
+            // outbox operation. Never merge another product's barcode or a
+            // locally queued edit.
+            final sameMapping = allowLegacyRelink && local == null &&
+                (duplicate['product_id'] as num?)?.toInt() == productId &&
+                (duplicate['barcode'] ?? '').toString().trim() == barcode &&
+                (duplicate['kind'] ?? 'manufacturer').toString() ==
+                    (remote['kind'] ?? 'manufacturer').toString();
+            final oldUuid = (duplicate['cloud_uuid'] ?? '').toString();
+            final pending = sameMapping && oldUuid.isNotEmpty
+                ? await txn.query(
+                    'sync_outbox',
+                    columns: ['id'],
+                    where: 'entity_uuid = ? AND status IN (?, ?, ?, ?)',
+                    whereArgs: [oldUuid, 'pending', 'failed', 'in_progress', 'conflict'],
+                    limit: 1,
+                  )
+                : const <Map<String, Object?>>[];
+            if (sameMapping && pending.isEmpty) {
+              await txn.update('product_barcodes', {
+                'cloud_uuid': cloudId,
+                'sync_status': 'synced',
+                'sync_updated_at': remote['created_at']?.toString(),
+                'created_at': remote['created_at']?.toString(),
+              }, where: 'id = ?', whereArgs: [duplicate['id']]);
+              relinked++;
+              return;
+            }
             await _recordConflict(txn, 'product_barcodes', cloudId,
-                duplicate, remote, 'ဒီ Barcode ကို Local မှာ အခြားမှတ်တမ်းနှင့် ချိတ်ထားသည်');
+                duplicate, remote, 'ဒီ Barcode ကို Local မှာ အခြားမှတ်တမ်းနှင့် ချိတ်ထားသည် သို့မဟုတ် Local Sync မပြီးသေးပါ');
             conflicts++;
             return;
           }
@@ -278,6 +462,7 @@ class AndroidCloudPullService {
       'received': received,
       'inserted': inserted,
       'updated': updated,
+      'relinked': relinked,
       'conflicts': conflicts,
     };
   }
@@ -285,7 +470,7 @@ class AndroidCloudPullService {
   /// Pull all currently supported Cloud -> Local datasets in dependency order.
   /// Catalogue is restored first so batch and ledger foreign keys can resolve.
   /// Each pull remains idempotent and applies its own conflict safeguards.
-  Future<Map<String, dynamic>> pullAllAvailableData() async {
+  Future<Map<String, dynamic>> pullAllAvailableData({bool allowLegacyBarcodeRelink = false}) async {
     final results = <String, Map<String, dynamic>>{};
     final errors = <String, String>{};
     Future<void> run(String key, Future<Map<String, dynamic>> Function() action) async {
@@ -300,7 +485,7 @@ class AndroidCloudPullService {
     if (results['catalogue']?['status'] == 'busy') {
       return {'status': 'busy', 'results': results, 'errors': errors};
     }
-    await run('barcodes', () => pullProductBarcodes());
+    await run('barcodes', () => pullProductBarcodes(allowLegacyRelink: allowLegacyBarcodeRelink));
     await run('batches', () => pullStockBatches());
     await run('sales', () => pullSales());
     await run('purchases', () => pullPurchases());

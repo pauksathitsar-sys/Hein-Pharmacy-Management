@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:excel_plus/excel_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -12,6 +14,7 @@ import 'screens/cloud_setup_screen.dart';
 import 'screens/cloud_sync_status_screen.dart';
 import 'screens/cloud_mismatch_repair_screen.dart';
 import 'screens/about_screen.dart';
+import 'screens/settings_screen.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabasePublishableKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -21,6 +24,20 @@ bool get isSupabaseConfigured =>
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) {
+    await windowManager.ensureInitialized();
+    const windowOptions = WindowOptions(
+      size: Size(1440, 900),
+      minimumSize: Size(1024, 700),
+      center: true,
+      title: 'Hein ဆေးဆိုင်',
+    );
+    await windowManager.waitUntilReadyToShow(windowOptions, () async {
+      await windowManager.maximize();
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  }
   // Keep the app fully usable offline when cloud configuration is absent.
   if (isSupabaseConfigured) {
     await Supabase.initialize(
@@ -163,7 +180,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                             ? const CloudMismatchRepairScreen()
                             : route == 'Cloud Sync'
                                 ? const CloudSyncStatusScreen()
-                                : OperationsScreen(mode: route),
+                                : route == 'Settings'
+                                    ? const SettingsScreen()
+                                    : OperationsScreen(mode: route),
       ),
     );
     if (mounted && changed == true) setState(() {});
@@ -192,6 +211,10 @@ class _PharmacyHomeState extends State<PharmacyHome> {
     future: DatabaseHelper.instance.summary(),
     builder: (context, s) {
       final v = s.data ?? {'products': 0, 'units': 0, 'low': 0, 'expiry': 0};
+      final screenWidth = MediaQuery.sizeOf(context).width;
+      final desktopLayout = screenWidth >= 1100;
+      final statColumns = desktopLayout ? 4 : 2;
+      final menuColumns = desktopLayout ? 6 : screenWidth >= 700 ? 4 : 3;
       return ListView(
         padding: EdgeInsets.zero,
         children: [
@@ -222,8 +245,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                 Text('${t('မင်္ဂလာပါ', 'Welcome')} Owner 👋', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 22),
                 GridView.count(
-                  crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                  crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.20,
+                  crossAxisCount: statColumns, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                  crossAxisSpacing: 12, mainAxisSpacing: 12,
+                  childAspectRatio: desktopLayout ? 2.15 : 1.20,
                   children: [
                     _statCard(t('ယနေ့အရောင်း', "Today's Sales"), '${v['sales']} MMK', Icons.point_of_sale_outlined, () => openStat('sales')),
                     _statCard(t('ဆေးအမျိုးအစား', 'Total Medicines'), '${v['products']}', Icons.medication_outlined, () => openStat('products')),
@@ -240,8 +264,9 @@ class _PharmacyHomeState extends State<PharmacyHome> {
               Text(t('Main Menu', 'Main Menu'), style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: Color(0xFF171C1A))),
               const SizedBox(height: 16),
               GridView.count(
-                crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.82,
+                crossAxisCount: menuColumns, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 12, mainAxisSpacing: 12,
+                childAspectRatio: desktopLayout ? 1.35 : 0.82,
                 children: [
                   _menuTile(t('ဆေးစာရင်း', 'Medicines'), Icons.medication_outlined, 'Medicines'),
                   _menuTile(t('အရောင်း', 'Sales'), Icons.shopping_cart_outlined, 'Sales'),
@@ -254,6 +279,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('Data မကိုက်ညီမှု ပြင်ရန်', 'Repair Data Mismatch'), Icons.rule_folder_outlined, 'Data Mismatch Repair'),
                   _menuTile(t('Backup / Restore', 'Backup / Restore'), Icons.backup_outlined, 'Backup'),
                   _menuTile(t('Cloud Sync', 'Cloud Sync'), Icons.cloud_sync_outlined, 'Cloud Sync'),
+                  _menuTile(t('ဆက်တင်များ', 'Settings'), Icons.settings_outlined, 'Settings'),
                   _menuTile(t('အကြောင်း', 'About'), Icons.info_outline_rounded, 'About'),
                 ],
               ),

@@ -22,7 +22,7 @@ class DatabaseHelper {
     }
     final dir = await getApplicationDocumentsDirectory();
     final path = p.join(dir.path, 'hein_pharmacy.sqlite');
-    _db = await openDatabase(path, version: 10,
+    _db = await openDatabase(path, version: 11,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,barcode TEXT,min_stock REAL NOT NULL DEFAULT 0)');
@@ -80,6 +80,15 @@ class DatabaseHelper {
           // Link each adjustment movement to its exact parent adjustment.
           // Existing rows remain unlinked and are deliberately not guessed by timestamp.
           await _ensureCloudSyncSchema(db);
+        }
+        if (oldVersion < 11) {
+          // Never require a destructive local reset during an app upgrade.
+          // Existing stock, transactions, outbox and conflict history stay intact.
+          await db.insert('sync_state', {
+            'key': 'fresh_start_required',
+            'value': 'false',
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
       });
     return _db!;
@@ -263,7 +272,7 @@ class DatabaseHelper {
     final snapshot = <String, Object?>{
       'format': 'hein-pharmacy-backup',
       'format_version': 1,
-      'database_version': 10,
+      'database_version': 11,
       'created_at': DateTime.now().toUtc().toIso8601String(),
       'tables': <String, Object?>{},
     };
@@ -295,7 +304,7 @@ class DatabaseHelper {
     if (decoded is! Map<String, dynamic> ||
         decoded['format'] != 'hein-pharmacy-backup' ||
         decoded['format_version'] != 1 ||
-        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8 || decoded['database_version'] == 9 || decoded['database_version'] == 10) ||
+        !(decoded['database_version'] == 6 || decoded['database_version'] == 7 || decoded['database_version'] == 8 || decoded['database_version'] == 9 || decoded['database_version'] == 10 || decoded['database_version'] == 11) ||
         decoded['tables'] is! Map<String, dynamic>) {
       throw FormatException('Backup ဖိုင်အမျိုးအစား သို့မဟုတ် Version မကိုက်ညီပါ');
     }
@@ -638,6 +647,33 @@ class DatabaseHelper {
     """, [expiryCutoffDate]);
   }
 
+  /// Corrects batch expiry dates and queues every changed batch atomically.
+  /// This keeps local edits and the durable Cloud outbox in the same transaction.
+  Future<void> updateBatchExpiryDates(Map<int, String> corrections) async {
+    if (corrections.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final entry in corrections.entries) {
+        final batchId = entry.key;
+        final existing = await txn.query(
+          'batches',
+          columns: ['id'],
+          where: 'id = ? AND deleted_at IS NULL',
+          whereArgs: [batchId],
+          limit: 1,
+        );
+        if (existing.isEmpty) continue;
+        await txn.update(
+          'batches',
+          {'expiry_date': entry.value},
+          where: 'id = ?',
+          whereArgs: [batchId],
+        );
+        await _queueSyncRow(txn, 'batches', batchId);
+      }
+    });
+  }
+
   Future<int> importCatalogue(List<Map<String, Object?>> rows) async {
     final db = await database;
     var importedBatches = 0;
@@ -647,7 +683,17 @@ class DatabaseHelper {
       for (final row in rows) {
         final name = (row['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
-        final key = name.toLowerCase();
+        for (final field in ['qty', 'cost', 'price', 'min']) {
+          final value = row[field];
+          if (value is num && !value.toDouble().isFinite) {
+            throw FormatException('Excel Import တွင် $field တန်ဖိုး မမှန်ပါ');
+          }
+          if ((field == 'cost' || field == 'price' || field == 'min') &&
+              value is num && value < 0) {
+            throw FormatException('Excel Import တွင် $field သည် အနုတ်မဖြစ်ရပါ');
+          }
+        }
+        final key = name.replaceAll(RegExp(r'\\s+'), ' ').toLowerCase();
         final existing = await txn.query(
           'products', where: 'name_key=?', whereArgs: [key], limit: 1,
         );
@@ -672,19 +718,40 @@ class DatabaseHelper {
         }
 
         final supplierName = (row['supplier'] ?? '').toString().trim();
+        final supplierPhone = (row['supplier_phone'] ?? '').toString().trim();
         if (supplierName.isNotEmpty) {
-          await txn.insert('suppliers', {'name': supplierName},
-              conflictAlgorithm: ConflictAlgorithm.ignore);
-          final supplierRows = await txn.query(
+          final existingSupplier = await txn.query(
             'suppliers',
             columns: ['id'],
             where: 'LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL',
             whereArgs: [supplierName],
             limit: 1,
           );
+          await txn.insert('suppliers', {
+            'name': supplierName,
+            'phone': supplierPhone.isEmpty ? null : supplierPhone,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          final supplierRows = await txn.query(
+            'suppliers',
+            columns: ['id', 'phone'],
+            where: 'LOWER(TRIM(name))=LOWER(?) AND deleted_at IS NULL',
+            whereArgs: [supplierName],
+            limit: 1,
+          );
           if (supplierRows.isNotEmpty) {
             final supplierId = (supplierRows.first['id'] as num).toInt();
-            if (queuedSuppliers.add(supplierId)) {
+            final oldPhone = (supplierRows.first['phone'] ?? '').toString().trim();
+            final supplierCreated = existingSupplier.isEmpty;
+            var phoneChanged = false;
+            if (supplierPhone.isNotEmpty && supplierPhone != oldPhone) {
+              await txn.update('suppliers', {'phone': supplierPhone},
+                  where: 'id=?', whereArgs: [supplierId]);
+              phoneChanged = true;
+            }
+            // Re-importing the same Master_Sheet must not create a new
+            // outbox mutation for an unchanged supplier.
+            if ((queuedSuppliers.add(supplierId) && supplierCreated) ||
+                phoneChanged) {
               await _queueSyncRow(txn, 'suppliers', supplierId);
             }
           }
@@ -734,8 +801,13 @@ class DatabaseHelper {
     double minStock = 0,
     bool generateBarcodeIfMissing = false,
   }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) throw Exception('ဆေးအမည် ဖြည့်ပါ');
+    if (!minStock.isFinite || minStock < 0) {
+      throw Exception('အနည်းဆုံးလက်ကျန် မှန်ကန်စွာ ဖြည့်ပါ');
+    }
     final db = await database;
-    final key = name.trim().toLowerCase();
+    final key = cleanName.toLowerCase();
     final cleanBarcode = barcode?.trim();
     var savedBarcode = cleanBarcode == null || cleanBarcode.isEmpty ? null : cleanBarcode;
     if (savedBarcode == null && generateBarcodeIfMissing) {
@@ -767,7 +839,10 @@ class DatabaseHelper {
   }
 
   Future<void> receiveStock({required int productId, required double qty, required double cost, required double price, String? expiry, String? supplier}) async {
-    if (qty <= 0 || cost < 0 || price < 0) throw Exception('ဝယ်ယူသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    if (!qty.isFinite || !cost.isFinite || !price.isFinite ||
+        qty <= 0 || cost < 0 || price < 0) {
+      throw Exception('ဝယ်ယူသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    }
     final db = await database;
     await db.transaction((txn) async {
       final cleanSupplier = supplier?.trim();
@@ -795,7 +870,7 @@ class DatabaseHelper {
   Future<Map<String, Object?>> adjustStock({
     required int productId, required double countedQty, required String reason,
   }) async {
-    if (countedQty < 0 || reason.trim().isEmpty) {
+    if (!countedQty.isFinite || countedQty < 0 || reason.trim().isEmpty) {
       throw Exception('အမှန်တကယ်လက်ကျန်နှင့် ချိန်ညှိရသည့်အကြောင်းရင်း ဖြည့်ပါ');
     }
     final db = await database;
@@ -865,7 +940,9 @@ class DatabaseHelper {
   }
 
   Future<Map<String, Object?>> sell({required int productId, required double qty, required double price}) async {
-    if (qty <= 0 || price < 0) throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    if (!qty.isFinite || !price.isFinite || qty <= 0 || price < 0) {
+      throw Exception('ရောင်းချသည့် အရေအတွက်နှင့် ဈေးနှုန်း မမှန်ပါ');
+    }
     final db = await database;
     return db.transaction((txn) async {
       final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
@@ -911,11 +988,17 @@ class DatabaseHelper {
       var total = 0.0;
       var totalProfit = 0.0;
       final prepared = <Map<String, Object?>>[];
+      final seenProductIds = <int>{};
       for (final item in items) {
         final productId = (item['product_id'] as num).toInt();
         final qty = (item['qty'] as num).toDouble();
         final price = (item['price'] as num).toDouble();
-        if (qty <= 0 || price < 0) throw Exception('အရေအတွက်/ဈေးနှုန်း မမှန်ပါ');
+        if (!qty.isFinite || !price.isFinite || qty <= 0 || price < 0) {
+          throw Exception('အရေအတွက်/ဈေးနှုန်း မမှန်ပါ');
+        }
+        if (!seenProductIds.add(productId)) {
+          throw Exception('ဆေးတစ်မျိုးကို အရောင်းစာရင်းတွင် တစ်ကြိမ်သာ ထည့်ပါ');
+        }
         final product = await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [productId], limit: 1);
         if (product.isEmpty) throw Exception('ဆေးစာရင်းထဲတွင် မတွေ့ပါ');
         final batches = await txn.query('batches', where: 'product_id=? AND deleted_at IS NULL AND qty>0', whereArgs: [productId], orderBy: "CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, id ASC");
@@ -1085,6 +1168,9 @@ class DatabaseHelper {
   }
 
   Future<void> addExpense({required String category, required double amount, String? description}) async {
+    if (category.trim().isEmpty || !amount.isFinite || amount <= 0) {
+      throw Exception('အသုံးစရိတ်အမျိုးအစားနှင့် ငွေပမာဏ မှန်ကန်စွာ ဖြည့်ပါ');
+    }
     final db = await database;
     await db.transaction((txn) async {
       final id = await txn.insert('expenses', {'category': category, 'amount': amount, 'description': description, 'created_at': DateTime.now().toIso8601String()});
@@ -1226,4 +1312,39 @@ class DatabaseHelper {
       'stockValue': (stock.first['value'] as num).toDouble(),
     };
   }
+  /// Permanently clears this device's pharmacy business data while preserving
+  /// local login accounts and all device/cloud identity settings.
+  Future<void> resetBusinessData() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      // Child rows first; keep users, sync_state, pharmacy/device identity intact.
+      const tables = [
+        'sale_items',
+        'sales',
+        'purchase_items',
+        'purchase_headers',
+        'stock_movements',
+        'stock_adjustments',
+        'product_barcodes',
+        'batches',
+        'products',
+        'expenses',
+        'suppliers',
+      ];
+      for (final table in tables) {
+        await txn.delete(table);
+      }
+      // Drop stale queued mutations so deleted local records cannot be replayed.
+      await txn.delete('sync_outbox');
+      await txn.delete('sync_conflicts');
+      for (final table in tables) {
+        await txn.rawDelete(
+          "DELETE FROM sqlite_sequence WHERE name = ?",
+          [table],
+        );
+      }
+      // Keep sync_state values (including device identity and pharmacy scope).
+    });
+  }
+
 }
