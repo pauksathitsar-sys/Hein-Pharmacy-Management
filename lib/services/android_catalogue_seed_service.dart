@@ -26,6 +26,80 @@ class AndroidCatalogueSeedService {
 
   String _key(String value) => value.trim().toLowerCase();
 
+  /// Read-only auto-check used when opening Cloud Sync. Never uploads or
+  /// changes Cloud rows. Returns verified, mismatch, empty, or unavailable.
+  Future<Map<String, dynamic>> verifyExistingCatalogue() async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) return {'status': 'unavailable', 'reason': 'not_logged_in'};
+    final db = await DatabaseHelper.instance.database;
+    final stateRows = await db.query('sync_state',
+        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+    final state = <String, String>{
+      for (final row in stateRows)
+        row['key'].toString(): (row['value'] ?? '').toString(),
+    };
+    final pharmacyId = state['pharmacy_id'] ?? '';
+    final deviceId = state['device_uuid'] ?? '';
+    if (pharmacyId.isEmpty || deviceId.isEmpty) {
+      return {'status': 'unavailable', 'reason': 'missing_device_identity'};
+    }
+    // _load() has already authenticated and registered this device through
+    // register_pharmacy_device. Verify the device/pharmacy pair only here:
+    // some deployed devices schemas do not expose user_id in the readable row.
+    final device = await client.from('devices').select('id')
+        .eq('id', deviceId).eq('pharmacy_id', pharmacyId).maybeSingle();
+    if (device == null) {
+      return {'status': 'unavailable', 'reason': 'device_not_registered'};
+    }
+    final remoteSuppliers = await client.from('suppliers')
+        .select('id').eq('pharmacy_id', pharmacyId);
+    final remoteProducts = await client.from('products')
+        .select('id,name_key').eq('pharmacy_id', pharmacyId);
+    final remoteBarcodes = await client.from('product_barcodes')
+        .select('id,barcode,product_id').eq('pharmacy_id', pharmacyId);
+    final remoteBatches = await client.from('batches')
+        .select('id,product_id').eq('pharmacy_id', pharmacyId);
+    final hasCloudCatalogue = remoteProducts.isNotEmpty || remoteBatches.isNotEmpty;
+    if (!hasCloudCatalogue) return {'status': 'empty'};
+    final localSuppliers = await db.query('suppliers', columns: ['cloud_uuid']);
+    final localProducts = await db.query('products', columns: ['cloud_uuid','name_key']);
+    final localBarcodes = await db.rawQuery('''
+      SELECT pb.cloud_uuid, pb.barcode, p.cloud_uuid AS product_uuid
+      FROM product_barcodes pb JOIN products p ON p.id=pb.product_id
+    ''');
+    final localBatches = await db.rawQuery('''
+      SELECT b.cloud_uuid, p.cloud_uuid AS product_uuid
+      FROM batches b JOIN products p ON p.id=b.product_id
+    ''');
+    final supplierIds = remoteSuppliers.map((r) => _clean(r['id'])).toSet();
+    final productById = {for (final r in remoteProducts) _clean(r['id']): _clean(r['name_key'])};
+    final barcodeById = {for (final r in remoteBarcodes) _clean(r['id']): r};
+    final batchById = {for (final r in remoteBatches) _clean(r['id']): r};
+    final matches =
+        localSuppliers.length == remoteSuppliers.length &&
+        localProducts.length == remoteProducts.length &&
+        localBarcodes.length == remoteBarcodes.length &&
+        localBatches.length == remoteBatches.length &&
+        localSuppliers.every((r) => supplierIds.contains(_clean(r['cloud_uuid']))) &&
+        localProducts.every((r) => productById[_clean(r['cloud_uuid'])] == _clean(r['name_key'])) &&
+        localBarcodes.every((r) {
+          final remote = barcodeById[_clean(r['cloud_uuid'])];
+          return remote != null && _clean(remote['barcode']) == _clean(r['barcode']) &&
+              _clean(remote['product_id']) == _clean(r['product_uuid']);
+        }) &&
+        localBatches.every((r) {
+          final remote = batchById[_clean(r['cloud_uuid'])];
+          return remote != null && _clean(remote['product_id']) == _clean(r['product_uuid']);
+        });
+    final counts = {
+      'products': localProducts.length, 'batches': localBatches.length,
+      'suppliers': localSuppliers.length, 'barcodes': localBarcodes.length,
+    };
+    return {'status': matches ? 'verified' : 'mismatch', ...counts,
+      'cloud_products': remoteProducts.length, 'cloud_batches': remoteBatches.length};
+  }
+
   Future<Map<String, dynamic>> uploadInitialCatalogue() async {
     if (_running) return {'status': 'busy'};
     _running = true;
@@ -287,7 +361,7 @@ class AndroidCatalogueSeedService {
       }
 
       final cloudBatchRows = await client.from('batches')
-          .select('id,source_key').eq('pharmacy_id', pharmacyId);
+          .select('id,source_key,product_id').eq('pharmacy_id', pharmacyId);
       final cloudBatchSourceKeys = <String, String>{
         for (final row in cloudBatchRows)
           if (_clean(row['source_key']).isNotEmpty)
@@ -302,6 +376,88 @@ class AndroidCatalogueSeedService {
             'Batch များကို မထပ်တင်စေရန် အရင်စစ်ဆေးပါ။',
           );
         }
+      }
+
+      // A previous build may have completed the initial seed before this device
+      // persisted its local completion marker. Verify identity/FK coverage using
+      // read-only Cloud queries; never retry the one-time seed into a non-empty
+      // catalogue, and never compare mutable stock quantities here.
+      final cloudSupplierIds = cloudSupplierRows
+          .map((row) => _clean(row['id'])).toSet();
+      final cloudProductById = <String, String>{
+        for (final row in cloudProductRows)
+          _clean(row['id']): _clean(row['name_key']),
+      };
+      final cloudBarcodeById = <String, Map<String, dynamic>>{
+        for (final row in cloudBarcodeRows)
+          _clean(row['id']): Map<String, dynamic>.from(row),
+      };
+      final cloudBatchById = <String, Map<String, dynamic>>{
+        for (final row in cloudBatchRows)
+          _clean(row['id']): Map<String, dynamic>.from(row),
+      };
+      final cloudCatalogueExists = cloudProductRows.isNotEmpty &&
+          cloudBatchRows.isNotEmpty;
+      final identityMatches = cloudCatalogueExists &&
+          suppliers.every((row) => cloudSupplierIds.contains(_clean(row['id']))) &&
+          products.every((row) =>
+              cloudProductById[_clean(row['id'])] == _clean(row['name_key'])) &&
+          barcodes.every((row) {
+            final remote = cloudBarcodeById[_clean(row['id'])];
+            return remote != null &&
+                _clean(remote['barcode']) == _clean(row['barcode']) &&
+                _clean(remote['product_id']) == _clean(row['product_id']);
+          }) &&
+          batches.every((row) {
+            final remote = cloudBatchById[_clean(row['id'])];
+            return remote != null &&
+                _clean(remote['product_id']) == _clean(row['product_id']);
+          });
+      if (identityMatches) {
+        final completedAt = DateTime.now().toUtc().toIso8601String();
+        await db.insert('sync_state', {
+          'key': 'catalogue_seed_completed_at',
+          'value': completedAt,
+          'updated_at': completedAt,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return {
+          'status': 'already_seeded_verified',
+          'suppliers': suppliers.length,
+          'products': products.length,
+          'barcodes': barcodes.length,
+          'batches': batches.length,
+          'unresolved_supplier_names': unresolvedSupplierNames,
+        };
+      }
+
+      // Never invoke the one-time seed RPC when Cloud already contains any
+      // catalogue batches. A mismatch must be diagnosed/reconciled separately;
+      // retrying the seed only returns P0001 and risks accidental duplication
+      // if the server-side guard changes in the future.
+      if (cloudBatchRows.isNotEmpty) {
+        final unmatchedProducts = products.where((row) =>
+            cloudProductById[_clean(row['id'])] != _clean(row['name_key'])).length;
+        final unmatchedBatches = batches.where((row) {
+          final remote = cloudBatchById[_clean(row['id'])];
+          return remote == null ||
+              _clean(remote['product_id']) != _clean(row['product_id']);
+        }).length;
+        final unmatchedBarcodes = barcodes.where((row) {
+          final remote = cloudBarcodeById[_clean(row['id'])];
+          return remote == null ||
+              _clean(remote['barcode']) != _clean(row['barcode']) ||
+              _clean(remote['product_id']) != _clean(row['product_id']);
+        }).length;
+        throw StateError(
+          'Cloud Catalogue ရှိပြီးသားဖြစ်သော်လည်း Local/Cloud UUID မကိုက်ညီပါ။ '
+          'Initial Catalogue Upload ကို ထပ်မခေါ်ထားပါ။ '
+          'Local Product: ${products.length}, Cloud Product: ${cloudProductRows.length}, '
+          'မကိုက်ညီ Product: $unmatchedProducts; '
+          'Local Batch: ${batches.length}, Cloud Batch: ${cloudBatchRows.length}, '
+          'မကိုက်ညီ Batch: $unmatchedBatches; '
+          'မကိုက်ညီ Barcode: $unmatchedBarcodes။ '
+          'Cloud/Local စာရင်းကို read-only စစ်ဆေးပြီးမှ ဆက်လုပ်ရန်လိုသည်။',
+        );
       }
 
       var operationId = state['catalogue_seed_operation_uuid'] ?? '';
@@ -345,6 +501,27 @@ class AndroidCatalogueSeedService {
         'p_batches': batches,
       });
       final result = Map<String, dynamic>.from(response as Map);
+
+      // The server may verify an existing Cloud catalogue without applying
+      // the local snapshot. Persist only this device's completion marker;
+      // leave all local outbox events, sync_status values and conflicts intact.
+      if (result['status'] == 'already_seeded_verified') {
+        final completedAt = DateTime.now().toUtc().toIso8601String();
+        await db.insert('sync_state', {
+          'key': 'catalogue_seed_completed_at',
+          'value': completedAt,
+          'updated_at': completedAt,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return {
+          ...result,
+          'local_suppliers': suppliers.length,
+          'local_products': products.length,
+          'local_barcodes': barcodes.length,
+          'local_batches': batches.length,
+          'unresolved_supplier_names': unresolvedSupplierNames,
+        };
+      }
+
       if (result['status'] != 'accepted' && result['status'] != 'already_applied') {
         throw StateError('Cloud Catalogue Seed အတည်မပြုနိုင်ပါ: $result');
       }

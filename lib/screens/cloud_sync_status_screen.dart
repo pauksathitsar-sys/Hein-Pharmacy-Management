@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../database/database_helper.dart';
 import '../services/cloud_sync_coordinator.dart';
 import '../services/android_cloud_pull_service.dart';
 import '../services/android_catalogue_seed_service.dart';
+import '../services/android_batch_recovery_service.dart';
 import '../services/cloud_data_compatibility_service.dart';
 import 'cloud_mismatch_repair_screen.dart';
 
@@ -26,6 +28,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
   bool batchPreviewing = false;
   bool identityPreviewing = false;
   bool catalogueUploading = false;
+  bool batchRecoveryRunning = false;
   bool replacingLocalData = false;
   bool compatibilityLoading = false;
   Map<String, dynamic> compatibilityReport = {};
@@ -196,7 +199,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       Future<int> count(String table) async =>
           Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')) ?? 0;
       final rows = await db.query('sync_state',
-          where: 'key IN (?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled', 'catalogue_seed_completed_at']);
+          where: 'key IN (?, ?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'cloud_enabled', 'catalogue_seed_completed_at', 'catalogue_seed_operation_uuid']);
       final state = <String, String>{};
       for (final row in rows) { state[row['key'].toString()] = (row['value'] ?? '').toString(); }
       final client = Supabase.instance.client;
@@ -232,6 +235,11 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'email': user?.email ?? 'မဝင်ရသေးပါ',
           'pharmacy_id': state['pharmacy_id'] ?? '',
           'device_uuid': deviceId,
+          'catalogue_seeded': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty,
+          'catalogue_seed_state': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty
+              ? 'verified_local'
+              : ((state['catalogue_seed_operation_uuid'] ?? '').isNotEmpty
+                  ? 'existing_unknown' : 'checking'),
           'reachable': reachable,
           'remote_error': remoteError,
           'products': 0,
@@ -240,7 +248,6 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           'outbox': 0,
           'pending': pending,
           'conflicts': 0,
-          'catalogue_seeded': (state['catalogue_seed_completed_at'] ?? '').isNotEmpty,
         };
         loading = false;
       });
@@ -261,6 +268,49 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         conflictRows = conflicts;
       });
       await _checkCompatibility(silent: true);
+      // Automatically verify an existing Cloud catalogue on page open.
+      // This method is read-only on Cloud and never invokes the seed RPC.
+      try {
+        final verification = await AndroidCatalogueSeedService.instance
+            .verifyExistingCatalogue();
+        final verificationStatus = (verification['status'] ?? '').toString();
+        if (verificationStatus == 'verified') {
+          final now = DateTime.now().toUtc().toIso8601String();
+          await db.insert('sync_state', {
+            'key': 'catalogue_seed_completed_at',
+            'value': now,
+            'updated_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          if (mounted) setState(() {
+            status['catalogue_seeded'] = true;
+            status['catalogue_seed_state'] = 'verified';
+            status['catalogue_seed_counts'] = verification;
+          });
+        } else if (verificationStatus == 'mismatch') {
+          if (mounted) setState(() {
+            // Existing Cloud catalogue: hide initial-upload action even if
+            // this device's IDs differ. Never retry the one-time seed.
+            status['catalogue_seeded'] = true;
+            status['catalogue_seed_state'] = 'mismatch';
+            status['catalogue_seed_counts'] = verification;
+          });
+        } else if (verificationStatus == 'empty') {
+          if (mounted) setState(() {
+            // This device previously started/received a seed operation. An
+            // empty direct table read can be caused by Cloud read policies;
+            // never offer a second initial upload in that case.
+            final hadSeedAttempt =
+                (state['catalogue_seed_operation_uuid'] ?? '').isNotEmpty ||
+                (state['catalogue_seed_completed_at'] ?? '').isNotEmpty;
+            status['catalogue_seed_state'] =
+                hadSeedAttempt ? 'existing_unknown' : 'empty';
+            status['catalogue_seeded'] =
+                (state['catalogue_seed_completed_at'] ?? '').isNotEmpty;
+          });
+        }
+      } catch (_) {
+        // Keep the local completion marker/status if online verification fails.
+      }
     } catch (e) {
       if (mounted) setState(() { error = e.toString(); loading = false; });
     }
@@ -286,6 +336,46 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           SnackBar(content: Text('Data ကိုက်ညီမှု စစ်ဆေးမရပါ: $e')),
         );
       }
+    }
+  }
+
+  Future<void> _recoverMissingBatchesNow() async {
+    if (batchRecoveryRunning || loading || status['reachable'] != true) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cloud တွင် ပျောက်နေသော Stock Batch များ ပြန်တင်မည်'),
+        content: const Text(
+          'Local Stock Batch များထဲမှ Cloud တွင် UUID မရှိသေးသော Batch များကိုသာ ထည့်ပါမည်။ '
+          'Cloud ရှိပြီးသား Batch ၏ Qty၊ ဈေးနှုန်းနှင့် သက်တမ်းကုန်ရက်ကို မပြောင်းပါ။ '
+          'Expired Batch နှင့် Qty 0 Batch များလည်း ပါဝင်မည်။',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('မလုပ်တော့ပါ')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('စတင်မည်')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => batchRecoveryRunning = true);
+    try {
+      final result = await AndroidBatchRecoveryService.instance.recoverMissingBatches();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Batch Recovery: ${result['status']} • အသစ် ${result['inserted'] ?? 0} • ရှိပြီးသား ${result['already_present'] ?? 0}'),
+        duration: const Duration(seconds: 8),
+      ));
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Batch Recovery မအောင်မြင်ပါ: $e'),
+          duration: const Duration(seconds: 10)),
+      );
+    } finally {
+      if (mounted) setState(() => batchRecoveryRunning = false);
     }
   }
 
@@ -685,15 +775,31 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
     setState(() => catalogueUploading = true);
     try {
       final result = await AndroidCatalogueSeedService.instance.uploadInitialCatalogue();
+      if (result['status'] != 'accepted' &&
+          result['status'] != 'already_applied' &&
+          result['status'] != 'already_seeded_verified') {
+        throw StateError('Catalogue Seed အောင်မြင်ကြောင်း အတည်မပြုနိုင်ပါ: ${result['status'] ?? 'unknown'}');
+      }
+      // Persist the UI completion marker only after the seed RPC confirms success.
+      // This is a local sync_state write; it does not modify Cloud data.
+      final completedAt = DateTime.now().toUtc().toIso8601String();
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_completed_at',
+        'value': completedAt,
+        'updated_at': completedAt,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
       if (!mounted) return;
+      setState(() => status['catalogue_seeded'] = true);
       final unresolved = (result['unresolved_supplier_names'] as num?)?.toInt() ?? 0;
-      final message = 'Catalogue Upload အောင်မြင်ပါသည် • Supplier ' +
-          (result['suppliers'] ?? '') .toString() + ' • ဆေး ' +
-          (result['products'] ?? '').toString() + ' • Barcode ' +
-          (result['barcodes'] ?? '').toString() + ' • Batch ' +
-          (result['batches'] ?? '').toString() +
-          (unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch ' +
-            unresolved.toString() + ' ခု (အမည် Snapshot သိမ်းထားသည်)' : '');
+      final message = result['status'] == 'already_seeded_verified'
+          ? 'Cloud Catalogue Seed အရင်က အောင်မြင်ပြီးသားဖြစ်ကြောင်း စစ်ဆေးအတည်ပြုပြီးပါပြီ။ ဒီဖုန်းမှာ ပြီးဆုံးကြောင်း မှတ်သားထားပါသည်။'
+          : 'Catalogue Upload အောင်မြင်ပါသည် • Supplier ' +
+              (result['suppliers'] ?? '').toString() + ' • ဆေး ' +
+              (result['products'] ?? '').toString() + ' • Barcode ' +
+              (result['barcodes'] ?? '').toString() + ' • Batch ' +
+              (result['batches'] ?? '').toString() +
+              (unresolved > 0 ? ' • Supplier ID မချိတ်နိုင်သော Batch ' +
+                unresolved.toString() + ' ခု (အမည် Snapshot သိမ်းထားသည်)' : '');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message), duration: const Duration(seconds: 12)),
       );
@@ -706,6 +812,99 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       }
     } finally {
       if (mounted) setState(() => catalogueUploading = false);
+    }
+  }
+
+  Future<void> _resolveVerifiedBatchConflicts() async {
+    if (batchRecoveryRunning) return;
+    final pharmacyId = (status['pharmacy_id'] ?? '').toString();
+    final client = Supabase.instance.client;
+    if (pharmacyId.isEmpty || client.auth.currentUser == null) {
+      setState(() => error = 'Cloud Login / Pharmacy ID မပြည့်စုံပါ');
+      return;
+    }
+    setState(() { batchRecoveryRunning = true; error = null; });
+    var resolved = 0;
+    var skipped = 0;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final conflicts = await db.query('sync_conflicts',
+        where: "resolved_at IS NULL AND entity_type = 'batches'", orderBy: 'id ASC');
+      final candidates = <String>{};
+      for (final conflict in conflicts) {
+        final uuid = (conflict['entity_uuid'] ?? '').toString();
+        if (uuid.isEmpty) { skipped++; continue; }
+        final outbox = await db.query('sync_outbox',
+          columns: ['last_error'], where: "entity_type = 'batches' AND entity_uuid = ? AND status = 'conflict'",
+          whereArgs: [uuid], orderBy: 'id DESC', limit: 1);
+        if (outbox.isEmpty) { skipped++; continue; }
+        try {
+          final decoded = jsonDecode((outbox.first['last_error'] ?? '').toString());
+          if (decoded is Map && decoded['reason'] == 'batch_not_found_or_deleted') {
+            candidates.add(uuid);
+          } else { skipped++; }
+        } catch (_) { skipped++; }
+      }
+      final ids = candidates.toList();
+      final cloudById = <String, Map<String, dynamic>>{};
+      for (var start = 0; start < ids.length; start += 100) {
+        final chunk = ids.skip(start).take(100).toList();
+        final rows = await client.from('batches')
+          .select('id,product_id,qty,buying_cost,selling_price,expiry_date,supplier_name_snapshot,deleted_at')
+          .eq('pharmacy_id', pharmacyId).inFilter('id', chunk);
+        for (final row in rows) {
+          final map = Map<String, dynamic>.from(row);
+          cloudById[(map['id'] ?? '').toString()] = map;
+        }
+      }
+      bool sameNumber(Object? a, Object? b) {
+        if (a == null || b == null) return a == null && b == null;
+        final x = double.tryParse(a.toString());
+        final y = double.tryParse(b.toString());
+        return x != null && y != null && (x - y).abs() < 0.000001;
+      }
+      final now = DateTime.now().toUtc().toIso8601String();
+      for (final uuid in ids) {
+        final localRows = await db.rawQuery('''
+          SELECT b.*, p.cloud_uuid AS product_uuid
+          FROM batches b JOIN products p ON p.id = b.product_id
+          WHERE b.cloud_uuid = ? AND b.deleted_at IS NULL LIMIT 2
+        ''', [uuid]);
+        final cloud = cloudById[uuid];
+        if (localRows.length != 1 || cloud == null || cloud['deleted_at'] != null) {
+          skipped++; continue;
+        }
+        final local = localRows.first;
+        final productUuid = (local['product_uuid'] ?? '').toString();
+        final localExpiry = (local['expiry_date'] ?? '').toString().trim();
+        final cloudExpiry = (cloud['expiry_date'] ?? '').toString().trim();
+        final localSupplier = (local['supplier'] ?? '').toString().trim().toLowerCase();
+        final cloudSupplier = (cloud['supplier_name_snapshot'] ?? '').toString().trim().toLowerCase();
+        final matches = productUuid.isNotEmpty && productUuid == (cloud['product_id'] ?? '').toString() &&
+          sameNumber(local['qty'], cloud['qty']) &&
+          sameNumber(local['buying_cost'], cloud['buying_cost']) &&
+          sameNumber(local['selling_price'], cloud['selling_price']) &&
+          (localExpiry.isEmpty ? cloudExpiry.isEmpty : localExpiry.substring(0, 10) == cloudExpiry.substring(0, 10)) &&
+          localSupplier == cloudSupplier;
+        if (!matches) { skipped++; continue; }
+        await db.transaction((txn) async {
+          await txn.update('sync_outbox', {'status': 'synced', 'last_error': null},
+            where: "entity_type = 'batches' AND entity_uuid = ? AND status = 'conflict'", whereArgs: [uuid]);
+          await txn.update('sync_conflicts', {'resolved_at': now},
+            where: "entity_type = 'batches' AND entity_uuid = ? AND resolved_at IS NULL AND reason = 'batch_not_found_or_deleted'",
+            whereArgs: [uuid]);
+          await txn.update('batches', {'sync_status': 'synced'},
+            where: 'cloud_uuid = ?', whereArgs: [uuid]);
+        });
+        resolved++;
+      }
+      await _load();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('အတည်ပြုပြီး ဖြေရှင်း: $resolved ခု • မကိုက်ညီ/မတွေ့၍ ချန်ထား: $skipped ခု')));
+    } catch (e) {
+      if (mounted) setState(() => error = 'Batch Conflict ပြန်လည်စစ်ဆေးမှု မအောင်မြင်ပါ: $e');
+    } finally {
+      if (mounted) setState(() => batchRecoveryRunning = false);
     }
   }
 
@@ -1199,6 +1398,23 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const Text('ပျောက်နေသော Stock Batch ပြန်တင်ခြင်း', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Cloud တွင် မရှိသေးသော Batch UUID များကိုသာ ထည့်ပါမည်။ Cloud ရှိပြီးသား Stock Qty ကို မပြောင်းပါ။ Expired နှင့် Qty 0 Batch များလည်း ပါဝင်ပါမည်။'),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: batchRecoveryRunning || loading || status['reachable'] != true ? null : _recoverMissingBatchesNow,
+              icon: batchRecoveryRunning
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.playlist_add),
+              label: Text(batchRecoveryRunning ? 'Batch စာရင်း ပြန်တင်နေသည်...' : 'ပျောက်နေသော Batch များ ပြန်တင်ရန်'),
+            ),
+            const Text('စတင်မီ အတည်ပြုချက်တောင်းမည်။ Cloud ရှိပြီးသား Batch ကို overwrite မလုပ်ပါ။', style: TextStyle(fontSize: 12)),
+          ],
+        ))),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             const Text('Catalogue Cloud Upload', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text('Supplier၊ ဆေးအမျိုးအစားနှင့် Stock Batch များကိုသာ Upload လုပ်မည်။ အရောင်း/အဝယ်မှတ်တမ်းများ မပါဝင်ပါ။'),
@@ -1211,13 +1427,37 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               'ရှိပြီးသား Cloud Stock ကို အစားမထိုးနိုင်ပါ။',
             ),
             const SizedBox(height: 12),
-            if (status['catalogue_seeded'] == true)
+            if (status['catalogue_seed_state'] == 'verified')
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.verified, color: Colors.green),
+                title: Text('Cloud Catalogue အောင်မြင်ပြီးပါပြီ — အလိုအလျောက် အတည်ပြုပြီး'),
+                subtitle: Text('ဒီ Device ၏ Catalogue UUID များ Cloud နှင့် ကိုက်ညီပါသည်။ Upload ခလုတ် မလိုအပ်ပါ။'),
+              )
+            else if (status['catalogue_seed_state'] == 'mismatch')
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
+                title: Text('Cloud Catalogue ရှိပြီးသား — UUID မကိုက်ညီပါ'),
+                subtitle: Text('Initial Upload ကို ပိတ်ထားပါသည်။ Stock မပြောင်းဘဲ Local/Cloud စာရင်းကို စစ်ဆေးညှိရန်လိုပါသည်။'),
+              )
+            else if (status['catalogue_seed_state'] == 'verified_local' ||
+                status['catalogue_seeded'] == true)
               const ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.check_circle, color: Colors.green),
-                title: Text('ဒီဖုန်းမှ Catalogue Seed အောင်မြင်ပြီးပါပြီ'),
+                title: Text('Catalogue Seed ပြီးဆုံးကြောင်း မှတ်သားထားပါသည်'),
               )
-            else
+            else if (status['catalogue_seed_state'] == 'existing_unknown')
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.info_outline, color: Colors.orange),
+                title: Text('Catalogue Seed လုပ်ငန်းစဉ် ရှိပြီးသား — ထပ်မ Upload ပါ'),
+                subtitle: Text('Cloud အခြေအနေကို အတည်ပြုနေဆဲဖြစ်သည်။ Initial Upload ကို ပိတ်ထားပါသည်။'),
+              )
+            else if (status['catalogue_seed_state'] == 'empty' &&
+                status['reachable'] == true &&
+                status['remote_error'] == null)
               FilledButton.icon(
                 onPressed: catalogueUploading || loading || status['reachable'] != true
                     ? null : _seedCatalogueNow,
@@ -1225,6 +1465,12 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.cloud_upload),
                 label: Text(catalogueUploading ? 'Catalogue Upload လုပ်နေသည်...' : 'Catalogue ကို Cloud သို့ Upload လုပ်ရန်'),
+              )
+            else
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.hourglass_top),
+                title: Text('Cloud Catalogue အခြေအနေကို အလိုအလျောက် စစ်ဆေးနေသည်...'),
               ),
           ],
         ))),
@@ -1235,6 +1481,17 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text('မဖြေရှင်းရသေးသော Conflict ${status['conflicts'] ?? 0} ခု • နောက်ဆုံး Conflict History ${conflictRows.length} ခုကို ပြသထားသည်။ Data တူညီကြောင်း အတည်ပြုပြီးမှသာ အဟောင်းကို ဖြေရှင်းပြီးအဖြစ် သတ်မှတ်သည်။'),
+            OutlinedButton.icon(
+              onPressed: batchRecoveryRunning || loading || status['reachable'] != true
+                  ? null : _resolveVerifiedBatchConflicts,
+              icon: batchRecoveryRunning
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.verified_outlined),
+              label: Text(batchRecoveryRunning
+                  ? 'Batch Conflict များကို Cloud နှင့် တိုက်စစ်နေသည်...'
+                  : 'Cloud နှင့်ကိုက်ညီသော Batch Conflict များကိုသာ ဖြေရှင်းရန်'),
+            ),
+            const SizedBox(height: 8),
             if (conflictRows.isEmpty)
               const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Conflict မှတ်တမ်း မရှိသေးပါ။'))
             else

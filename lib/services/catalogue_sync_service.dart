@@ -42,25 +42,14 @@ class CatalogueSyncService {
 
   Future<void> updateBatchExpiryDates(Map<int, DateTime> corrections) async {
     if (corrections.isEmpty) return;
-    final db = await DatabaseHelper.instance.database;
-    await db.transaction((txn) async {
-      for (final entry in corrections.entries) {
-        final date = entry.value;
-        final value = '${date.year.toString().padLeft(4, '0')}-'
-            '${date.month.toString().padLeft(2, '0')}-'
-            '${date.day.toString().padLeft(2, '0')}';
-        final existing = await txn.query('batches',
-            columns: ['sync_version'], where: 'id = ?', whereArgs: [entry.key], limit: 1);
-        if (existing.isEmpty) continue;
-        final version = (existing.first['sync_version'] as num?)?.toInt() ?? 1;
-        await txn.update('batches', {
-          'expiry_date': value,
-          'sync_updated_at': DateTime.now().toUtc().toIso8601String(),
-          'sync_status': 'pending',
-          'sync_version': version + 1,
-        }, where: 'id = ?', whereArgs: [entry.key]);
-      }
-    });
+    final formatted = <int, String>{};
+    for (final entry in corrections.entries) {
+      final date = entry.value;
+      formatted[entry.key] = '${date.year.toString().padLeft(4, '0')}-'
+          '${date.month.toString().padLeft(2, '0')}-'
+          '${date.day.toString().padLeft(2, '0')}';
+    }
+    await DatabaseHelper.instance.updateBatchExpiryDates(formatted);
   }
 
 
@@ -75,6 +64,74 @@ class CatalogueSyncService {
     };
   }
 
+  Future<bool> _cloudCatalogueMatchesLocal({
+    required SupabaseClient client,
+    required String pharmacyId,
+    required List<Map<String, dynamic>> suppliers,
+    required List<Map<String, dynamic>> products,
+    required List<Map<String, dynamic>> barcodes,
+    required List<Map<String, dynamic>> batches,
+  }) async {
+    // Read-only identity/FK verification. Stock quantities and prices are
+    // deliberately excluded because Cloud may already contain later sales.
+    final cloudSuppliers = await client.from('suppliers')
+        .select('id,name').eq('pharmacy_id', pharmacyId);
+    final cloudProducts = await client.from('products')
+        .select('id,name_key').eq('pharmacy_id', pharmacyId);
+    final cloudBarcodes = await client.from('product_barcodes')
+        .select('id,product_id,barcode').eq('pharmacy_id', pharmacyId);
+    final cloudBatches = await client.from('batches')
+        .select('id,product_id,supplier_id').eq('pharmacy_id', pharmacyId);
+
+    Map<String, Map<String, String>> index(
+      List<Map<String, dynamic>> rows, String key, List<String> fields,
+    ) => {
+      for (final row in rows)
+        (row[key] ?? '').toString(): {
+          for (final field in fields)
+            field: (row[field] ?? '').toString().trim().toLowerCase(),
+        },
+    };
+
+    Map<String, Map<String, String>> cloudIndex(
+      List<dynamic> rows, String key, List<String> fields,
+    ) => {
+      for (final raw in rows)
+        (raw[key] ?? '').toString(): {
+          for (final field in fields)
+            field: (raw[field] ?? '').toString().trim().toLowerCase(),
+        },
+    };
+
+    bool same(Map<String, Map<String, String>> a,
+        Map<String, Map<String, String>> b) {
+      if (a.length != b.length) return false;
+      for (final entry in a.entries) {
+        if (entry.key.isEmpty || b[entry.key] == null ||
+            entry.value.toString() != b[entry.key].toString()) return false;
+      }
+      return true;
+    }
+
+    return same(index(suppliers, 'id', ['name']),
+            cloudIndex(cloudSuppliers, 'id', ['name'])) &&
+        same(index(products, 'id', ['name_key']),
+            cloudIndex(cloudProducts, 'id', ['name_key'])) &&
+        same(index(barcodes, 'id', ['product_id', 'barcode']),
+            cloudIndex(cloudBarcodes, 'id', ['product_id', 'barcode'])) &&
+        same(index(batches, 'id', ['product_id', 'supplier_id']),
+            cloudIndex(cloudBatches, 'id', ['product_id', 'supplier_id']));
+  }
+
+  Future<void> _markSeedCompleted(Database db) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await db.insert('sync_state', {
+      'key': 'catalogue_seed_completed_at',
+      'value': now,
+      'updated_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<Map<String, dynamic>> uploadCatalogue() async {
     final client = Supabase.instance.client;
     final user = client.auth.currentUser;
@@ -82,7 +139,7 @@ class CatalogueSyncService {
 
     final db = await DatabaseHelper.instance.database;
     final stateRows = await db.query('sync_state',
-        where: 'key IN (?, ?)', whereArgs: ['pharmacy_id', 'device_uuid']);
+        where: 'key IN (?, ?, ?, ?)', whereArgs: ['pharmacy_id', 'device_uuid', 'catalogue_seed_operation_uuid', 'catalogue_seed_completed_at']);
     final state = <String, String>{};
     for (final row in stateRows) {
       state[row['key'].toString()] = (row['value'] ?? '').toString();
@@ -134,6 +191,22 @@ class CatalogueSyncService {
       });
     }
 
+    final barcodeRows = await db.query('product_barcodes', orderBy: 'id');
+    final barcodePayload = <Map<String, dynamic>>[];
+    for (final row in barcodeRows) {
+      final localId = (row['id'] as num).toInt();
+      final id = (row['cloud_uuid'] ?? '').toString().trim();
+      final productId = productIds[(row['product_id'] as num).toInt()];
+      final barcode = (row['barcode'] ?? '').toString().trim();
+      if (id.isEmpty || productId == null || barcode.isEmpty) {
+        throw StateError('Barcode အချက်အလက် UUID/Product/Barcode မပြည့်စုံပါ (ID: $localId)');
+      }
+      barcodePayload.add({
+        'id': id, 'product_id': productId, 'barcode': barcode,
+        'kind': row['kind'] ?? 'manufacturer', 'created_at': row['created_at'],
+      });
+    }
+
     final batchPayload = <Map<String, dynamic>>[];
     for (final row in batches) {
       final localId = (row['id'] as num).toInt();
@@ -167,15 +240,93 @@ class CatalogueSyncService {
       });
     }
 
-    final operationId = const Uuid().v4();
-    final result = await client.rpc('sync_catalogue_bundle', params: {
-      'p_pharmacy_id': pharmacyId,
-      'p_device_id': deviceId,
-      'p_operation_id': operationId,
-      'p_suppliers': supplierPayload,
-      'p_products': productPayload,
-      'p_batches': batchPayload,
-    });
-    return Map<String, dynamic>.from(result as Map);
+    // If Cloud already has batches, never call the initial-seed RPC again.
+    // First prove the complete catalogue identity and FK mapping is identical.
+    final cloudBatchProbe = await client.from('batches').select('id')
+        .eq('pharmacy_id', pharmacyId).limit(1);
+    if (cloudBatchProbe.isNotEmpty) {
+      final matches = await _cloudCatalogueMatchesLocal(
+        client: client,
+        pharmacyId: pharmacyId,
+        suppliers: supplierPayload,
+        products: productPayload,
+        barcodes: barcodePayload,
+        batches: batchPayload,
+      );
+      if (!matches) {
+        throw StateError(
+          'Cloud Catalogue ရှိပြီးသားဖြစ်သော်လည်း Local UUID/ဆက်စပ်မှုများ '
+          'အပြည့်အဝ မကိုက်ညီပါ။ Data မပြင်ဘဲ စစ်ဆေးမှုကို ရပ်ထားပါသည်။',
+        );
+      }
+      await _markSeedCompleted(db);
+      return {'status': 'already_present_verified'};
+    }
+
+    // Persist the seed operation ID before the network request. If the server
+    // commits but the response is lost, the next attempt replays the exact same
+    // UUID and the RPC returns already_applied instead of seeding twice.
+    var operationId = (state['catalogue_seed_operation_uuid'] ?? '').trim();
+    if (operationId.isEmpty) {
+      operationId = const Uuid().v4();
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_operation_uuid',
+        'value': operationId,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+
+    Map<String, dynamic> result;
+    try {
+      result = Map<String, dynamic>.from(await client.rpc(
+        'sync_catalogue_bundle',
+        params: {
+          'p_pharmacy_id': pharmacyId,
+          'p_device_id': deviceId,
+          'p_operation_id': operationId,
+          'p_suppliers': supplierPayload,
+          'p_products': productPayload,
+          'p_barcodes': barcodePayload,
+          'p_batches': batchPayload,
+        },
+      ) as Map);
+    } on PostgrestException catch (error) {
+      // The server may reject initial seeding because batches already exist
+      // even when the client-side probe is hidden/empty under its read policy.
+      // On this exact closed-seed error, perform read-only identity/FK
+      // verification; never retry or mutate the Cloud catalogue.
+      final closedSeed = error.code == 'P0001' &&
+          error.message.contains(
+            'Cloud batches already exist; initial catalogue seed is closed',
+          );
+      if (!closedSeed) rethrow;
+      final matches = await _cloudCatalogueMatchesLocal(
+        client: client,
+        pharmacyId: pharmacyId,
+        suppliers: supplierPayload,
+        products: productPayload,
+        barcodes: barcodePayload,
+        batches: batchPayload,
+      );
+      if (!matches) {
+        throw StateError(
+          'Cloud Catalogue ထဲတွင် Batch ရှိပြီးသားဖြစ်သော်လည်း '
+          'Local UUID/ဆက်စပ်မှုများကို အပြည့်အဝ အတည်မပြုနိုင်ပါ။ '
+          'Cloud သို့မဟုတ် Local Data ကို မပြင်ဘဲ ရပ်ထားပါသည်။',
+        );
+      }
+      await _markSeedCompleted(db);
+      return {'status': 'already_present_verified'};
+    }
+
+    final status = (result['status'] ?? '').toString();
+    if (status == 'accepted' || status == 'already_applied') {
+      await db.insert('sync_state', {
+        'key': 'catalogue_seed_completed_at',
+        'value': DateTime.now().toUtc().toIso8601String(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    return result;
   }
 }

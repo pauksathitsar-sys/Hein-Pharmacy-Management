@@ -6,17 +6,51 @@ on:
       - fix/production-fresh-start-local-reset
       - fix/windows-cloud-sync-production-errors
       - fix/sales-sync-historical-stock-snapshot-clean
+      - fix/sales-sync-same-timestamp-movement
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
+      - fix/windows-cloud-sync-production-errors
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  quality-gate:
+    name: Automated Sync Safety Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run isolated SQLite sync regression tests
+        run: python tool/ci_safety_checks.py
+      - name: Setup Flutter for cross-platform static validation
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+      - name: Install Flutter dependencies
+        run: flutter pub get
+      - name: Analyze all Dart source before platform builds
+        run: flutter analyze --no-fatal-infos
+      - name: Run Dart unit and widget tests when available
+        shell: bash
+        run: |
+          if [ -d test ] && find test -name '*_test.dart' -print -quit | grep -q .; then
+            flutter test
+          else
+            echo "::notice::No Dart test files exist yet; Python regression guards and Flutter analyzer are enforced."
+          fi
+
   android:
     name: Build Production Android APK
+    needs: quality-gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -162,6 +196,7 @@ jobs:
 
   windows:
     name: Build Production Windows Portable and Installer
+    needs: quality-gate
     runs-on: windows-latest
     steps:
       - name: Checkout
