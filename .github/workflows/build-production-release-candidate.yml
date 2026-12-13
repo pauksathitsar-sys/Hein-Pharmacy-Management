@@ -201,6 +201,51 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Provide Bash unzip compatibility for Flutter setup
+        shell: pwsh
+        run: |
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) {
+            throw "7-Zip was not found at $sevenZip"
+          }
+          $shimDir = Join-Path $env:RUNNER_TEMP "unzip-shim"
+          New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+          @'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          archive=""
+          destination="."
+          while (($#)); do
+            case "$1" in
+              -d)
+                destination="$2"
+                shift 2
+                ;;
+              -o|-q|-qq)
+                shift
+                ;;
+              -*)
+                shift
+                ;;
+              *)
+                if [[ -z "$archive" ]]; then archive="$1"; fi
+                shift
+                ;;
+            esac
+          done
+          if [[ -z "$archive" ]]; then
+            echo "unzip shim: archive argument is missing" >&2
+            exit 2
+          fi
+          seven_zip="$(cygpath -u "$SEVEN_ZIP_EXE")"
+          exec "$seven_zip" x "$archive" "-o$destination" -y
+          '@ | Set-Content -Path (Join-Path $shimDir "unzip") -Encoding utf8
+          $bash = Join-Path $env:ProgramFiles "Git\bin\bash.exe"
+          & $bash -lc "chmod +x '$($shimDir -replace '\\','/')/unzip'"
+          if ($LASTEXITCODE -ne 0) { throw "Could not mark unzip shim executable." }
+          Add-Content -Path $env:GITHUB_ENV -Value "SEVEN_ZIP_EXE=$sevenZip"
+          Add-Content -Path $env:GITHUB_PATH -Value $shimDir
+          Write-Host "Installed Bash-compatible unzip shim backed by 7-Zip."
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
