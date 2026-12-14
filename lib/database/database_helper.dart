@@ -12,6 +12,39 @@ class DatabaseHelper {
   static final instance = DatabaseHelper._();
   Database? _db;
 
+  /// Keeps Windows SQLite files in the app-owned support directory.
+  /// Documents can be redirected, synchronized, or protected by Windows
+  /// folder controls; SQLite also needs to create journal/WAL files beside
+  /// the database during writes. Migrate the existing database once without
+  /// overwriting an already-created destination database.
+  Future<String> _databasePath() async {
+    if (!Platform.isWindows) {
+      final dir = await getApplicationDocumentsDirectory();
+      return p.join(dir.path, 'hein_pharmacy.sqlite');
+    }
+
+    final supportDir = await getApplicationSupportDirectory();
+    await supportDir.create(recursive: true);
+    final targetPath = p.join(supportDir.path, 'hein_pharmacy.sqlite');
+    final target = File(targetPath);
+    if (await target.exists()) return targetPath;
+
+    final documentsDir = await getApplicationDocumentsDirectory();
+    final legacyPath = p.join(documentsDir.path, 'hein_pharmacy.sqlite');
+    final legacy = File(legacyPath);
+    if (await legacy.exists()) {
+      await legacy.copy(targetPath);
+      // Preserve any uncheckpointed SQLite state during a first-run move.
+      for (final suffix in const ['-wal', '-shm', '-journal']) {
+        final sidecar = File('$legacyPath$suffix');
+        if (await sidecar.exists()) {
+          await sidecar.copy('$targetPath$suffix');
+        }
+      }
+    }
+    return targetPath;
+  }
+
   Future<Database> get database async {
     if (_db != null) return _db!;
     if (Platform.isWindows) {
@@ -20,8 +53,7 @@ class DatabaseHelper {
       ffi.sqfliteFfiInit();
       databaseFactory = ffi.databaseFactoryFfi;
     }
-    final dir = await getApplicationDocumentsDirectory();
-    final path = p.join(dir.path, 'hein_pharmacy.sqlite');
+    final path = await _databasePath();
     _db = await openDatabase(path, version: 11,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys=ON'),
       onCreate: (db, version) async {
