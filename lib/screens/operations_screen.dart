@@ -45,21 +45,41 @@ class _OperationsScreenState extends State<OperationsScreen> {
     return number.toStringAsFixed(number % 1 == 0 ? 0 : 2);
   }
 
+  void _setControllerTextIfChanged(TextEditingController controller, String value) {
+    // Assigning TextEditingController.text from inside onChanged resets the
+    // composing range and can interrupt Burmese/IME input even when text is
+    // identical. Preserve the active composing region whenever possible.
+    if (controller.text != value) {
+      controller.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
+  }
+
   void _selectMedicine(Map<String, Object?> row) {
+    final selectedId = (row['id'] as num).toInt();
+    final selectedName = row['name']?.toString() ?? '';
     setState(() {
-      productId = (row['id'] as num).toInt();
-      medicineSearch.text = row['name']?.toString() ?? '';
+      productId = selectedId;
+      _setControllerTextIfChanged(medicineSearch, selectedName);
       if (widget.mode == 'Purchases') {
-        cost.text = _formatMoney(row['latest_buying_cost']);
-        price.text = _formatMoney(row['latest_selling_price']);
-        supplier.text = (row['latest_supplier'] ?? '').toString();
+        _setControllerTextIfChanged(cost, _formatMoney(row['latest_buying_cost']));
+        _setControllerTextIfChanged(price, _formatMoney(row['latest_selling_price']));
+        _setControllerTextIfChanged(supplier, (row['latest_supplier'] ?? '').toString());
       } else if (widget.mode == 'Sales') {
-        price.text = _formatMoney(row['price']);
+        _setControllerTextIfChanged(price, _formatMoney(row['price']));
       }
     });
   }
 
   void _onMedicineSearchChanged(String value) {
+    final composing = medicineSearch.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      // Do not auto-select/rewrite the field while the keyboard is composing
+      // a multi-codepoint Myanmar character.
+      return;
+    }
     final query = value.trim().toLowerCase();
     if (query.isEmpty) {
       setState(() {
@@ -107,48 +127,53 @@ class _OperationsScreenState extends State<OperationsScreen> {
   }
 
   Widget _purchaseHistoryCard(Map<String, Object?> row) {
-    final oldSupplier = (row['latest_supplier'] ?? '').toString().trim();
-    final newSupplier = supplier.text.trim();
-    final supplierChanged = oldSupplier.toLowerCase() != newSupplier.toLowerCase();
-    final date = DateTime.tryParse((row['latest_purchase_date'] ?? '').toString());
-    final dateLabel = date == null
-        ? 'ရက်စွဲ မသိ'
-        : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-    final hasHistory = row['latest_buying_cost'] is num ||
-        row['latest_selling_price'] is num || oldSupplier.isNotEmpty;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              const Icon(Icons.history),
-              const SizedBox(width: 8),
-              Text('နောက်ဆုံးဝယ်ယူမှု အချက်အလက်',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
-            ]),
-            const SizedBox(height: 8),
-            if (hasHistory) ...[
-              Text('ရက်စွဲ: $dateLabel'),
-              Text('အရင် Supplier: ${oldSupplier.isEmpty ? 'မရှိ' : oldSupplier}'),
-              Text('အရင်ဝယ်ဈေး: ${_formatMoney(row['latest_buying_cost']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_buying_cost'])} MMK'),
-              Text('အရင်ရောင်းဈေး: ${_formatMoney(row['latest_selling_price']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_selling_price'])} MMK'),
-            ] else
-              const Text('ဒီဆေးအတွက် အရင်ဝယ်ယူမှု မှတ်တမ်းမရှိသေးပါ။'),
-            const Divider(height: 18),
-            Text('ယခုထည့်မည့် အချက်အလက် ကွာခြားမှု',
-                style: Theme.of(context).textTheme.labelLarge),
-            const SizedBox(height: 4),
-            Text(_priceDifference('ဝယ်ဈေး', row['latest_buying_cost'], cost)),
-            Text(_priceDifference('ရောင်းဈေး', row['latest_selling_price'], price)),
-            Text(supplierChanged
-                ? 'Supplier: ${oldSupplier.isEmpty ? 'အသစ်' : oldSupplier} → ${newSupplier.isEmpty ? 'မရွေးရသေး' : newSupplier}'
-                : 'Supplier: မပြောင်းပါ'),
-          ],
-        ),
-      ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([cost, price, supplier]),
+      builder: (context, _) {
+        final oldSupplier = (row['latest_supplier'] ?? '').toString().trim();
+        final newSupplier = supplier.text.trim();
+        final supplierChanged = oldSupplier.toLowerCase() != newSupplier.toLowerCase();
+        final date = DateTime.tryParse((row['latest_purchase_date'] ?? '').toString());
+        final dateLabel = date == null
+            ? 'ရက်စွဲ မသိ'
+            : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+        final hasHistory = row['latest_buying_cost'] is num ||
+            row['latest_selling_price'] is num || oldSupplier.isNotEmpty;
+        return Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const Icon(Icons.history),
+                  const SizedBox(width: 8),
+                  Text('နောက်ဆုံးဝယ်ယူမှု အချက်အလက်',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+                ]),
+                const SizedBox(height: 8),
+                if (hasHistory) ...[
+                  Text('ရက်စွဲ: $dateLabel'),
+                  Text('အရင် Supplier: ${oldSupplier.isEmpty ? 'မရှိ' : oldSupplier}'),
+                  Text('အရင်ဝယ်ဈေး: ${_formatMoney(row['latest_buying_cost']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_buying_cost'])} MMK'),
+                  Text('အရင်ရောင်းဈေး: ${_formatMoney(row['latest_selling_price']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_selling_price'])} MMK'),
+                ] else
+                  const Text('ဒီဆေးအတွက် အရင်ဝယ်ယူမှု မှတ်တမ်းမရှိသေးပါ။'),
+                const Divider(height: 18),
+                Text('ယခုထည့်မည့် အချက်အလက် ကွာခြားမှု',
+                    style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 4),
+                Text(_priceDifference('ဝယ်ဈေး', row['latest_buying_cost'], cost)),
+                Text(_priceDifference('ရောင်းဈေး', row['latest_selling_price'], price)),
+                Text(supplierChanged
+                    ? 'Supplier: ${oldSupplier.isEmpty ? 'အသစ်' : oldSupplier} → ${newSupplier.isEmpty ? 'မရွေးရသေး' : newSupplier}'
+                    : 'Supplier: မပြောင်းပါ'),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -793,8 +818,8 @@ class _OperationsScreenState extends State<OperationsScreen> {
           const SizedBox(height: 12),
           field(qty, 'အရေအတွက်', type: const TextInputType.numberWithOptions(decimal: true), onChanged: widget.mode == 'Sales' ? (_) => setState(() {}) : null),
           if (widget.mode == 'Purchases') ...[
-            field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
-            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
+            field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number),
+            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number),
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: TextField(
@@ -809,7 +834,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                 ),
               ),
             ),
-            field(supplier, 'Supplier', onChanged: (_) => setState(() {})),
+            field(supplier, 'Supplier'),
           ] else ...[
             if (productId != null)
               Builder(builder: (context) {

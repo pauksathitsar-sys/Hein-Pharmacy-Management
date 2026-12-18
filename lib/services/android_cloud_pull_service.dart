@@ -601,11 +601,67 @@ class AndroidCloudPullService {
         .eq('user_id', user.id).maybeSingle();
     if (device == null) throw StateError('ဒီဖုန်း၏ Cloud Device မှတ်ပုံတင်မှု မတွေ့ပါ');
 
-    final products = await db.query('products', columns: ['id', 'cloud_uuid']);
+    final products = await db.query('products',
+        columns: ['id', 'name', 'name_key', 'barcode', 'min_stock', 'cloud_uuid', 'sync_status']);
     final productIds = <String, int>{};
     for (final row in products) {
-      final uuid = (row['cloud_uuid'] ?? '').toString();
+      final uuid = (row['cloud_uuid'] ?? '').toString().trim();
       if (uuid.isNotEmpty) productIds[uuid] = (row['id'] as num).toInt();
+    }
+
+    // Resolve a missing local Cloud UUID only when the Cloud catalogue row has
+    // one unique, exact local identity match and that local row has no queued
+    // edits. Keep its local primary key so existing stock/ledger FKs remain valid.
+    Future<int?> resolveProduct(String cloudProductUuid) async {
+      final remoteProduct = await client.from('products')
+          .select('id,name,name_key,barcode,min_stock,version,updated_at')
+          .eq('id', cloudProductUuid).eq('pharmacy_id', pharmacyId).maybeSingle();
+      if (remoteProduct == null) return null;
+      final remoteNameKey = (remoteProduct['name_key'] ?? '').toString().trim();
+      final remoteBarcode = (remoteProduct['barcode'] ?? '').toString().trim();
+      if (remoteNameKey.isEmpty) return null;
+      final candidates = await db.query('products',
+          where: 'name_key = ?', whereArgs: [remoteNameKey], limit: 2);
+      if (candidates.length != 1) return null;
+      final candidate = candidates.single;
+      final currentUuid = (candidate['cloud_uuid'] ?? '').toString().trim();
+      if (currentUuid == cloudProductUuid) {
+        productIds[cloudProductUuid] = (candidate['id'] as num).toInt();
+        return (candidate['id'] as num).toInt();
+      }
+      // Local schema migration may have assigned a local-only UUID before the
+      // product was ever synced. Re-link it only if that UUID is absent from
+      // Cloud and has no queued edits; never steal an identity already in use.
+      if (currentUuid.isNotEmpty) {
+        final existingCloudProduct = await client.from('products')
+            .select('id').eq('id', currentUuid)
+            .eq('pharmacy_id', pharmacyId).maybeSingle();
+        if (existingCloudProduct != null) return null;
+        final pending = await db.query('sync_outbox', columns: ['id'],
+            where: "entity_type = 'products' AND entity_uuid = ? AND status IN ('pending','failed','in_progress','conflict')",
+            whereArgs: [currentUuid], limit: 1);
+        if (pending.isNotEmpty) return null;
+      }
+      final same = (candidate['name'] ?? '').toString().trim() ==
+              (remoteProduct['name'] ?? '').toString().trim() &&
+          (candidate['name_key'] ?? '').toString().trim() == remoteNameKey &&
+          (candidate['barcode'] ?? '').toString().trim() == remoteBarcode &&
+          ((candidate['min_stock'] as num?)?.toDouble() ?? 0) ==
+              ((remoteProduct['min_stock'] as num?)?.toDouble() ?? 0);
+      if (!same) return null;
+      final localId = (candidate['id'] as num).toInt();
+      await db.update('products', {
+        'cloud_uuid': cloudProductUuid,
+        'sync_status': 'synced',
+        'sync_version': (remoteProduct['version'] as num?)?.toInt() ?? 1,
+        'sync_updated_at': remoteProduct['updated_at']?.toString(),
+      }, where: 'id = ? AND (cloud_uuid IS NULL OR TRIM(cloud_uuid) = ?)',
+          whereArgs: [localId, '']);
+      final linked = await db.query('products', columns: ['cloud_uuid'],
+          where: 'id = ?', whereArgs: [localId], limit: 1);
+      if (linked.isEmpty || (linked.first['cloud_uuid'] ?? '').toString() != cloudProductUuid) return null;
+      productIds[cloudProductUuid] = localId;
+      return localId;
     }
 
     var received = 0, inserted = 0, unchanged = 0, conflicts = 0;
@@ -619,7 +675,11 @@ class AndroidCloudPullService {
         received++;
         final remote = Map<String, dynamic>.from(value as Map);
         final cloudId = (remote['id'] ?? '').toString();
-        final productId = productIds[(remote['product_id'] ?? '').toString()];
+        final cloudProductUuid = (remote['product_id'] ?? '').toString();
+        var productId = productIds[cloudProductUuid];
+        if (productId == null && cloudProductUuid.isNotEmpty) {
+          productId = await resolveProduct(cloudProductUuid);
+        }
         final systemQty = (remote['system_qty'] as num?)?.toDouble();
         final countedQty = (remote['counted_qty'] as num?)?.toDouble();
         final difference = (remote['difference'] as num?)?.toDouble();
