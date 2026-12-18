@@ -625,9 +625,22 @@ class AndroidCloudPullService {
       if (candidates.length != 1) return null;
       final candidate = candidates.single;
       final currentUuid = (candidate['cloud_uuid'] ?? '').toString().trim();
-      if (currentUuid.isNotEmpty && currentUuid != cloudProductUuid) return null;
-      if (currentUuid.isEmpty && (candidate['sync_status'] ?? 'local') != 'synced') {
-        return null;
+      if (currentUuid == cloudProductUuid) {
+        productIds[cloudProductUuid] = (candidate['id'] as num).toInt();
+        return (candidate['id'] as num).toInt();
+      }
+      // Local schema migration may have assigned a local-only UUID before the
+      // product was ever synced. Re-link it only if that UUID is absent from
+      // Cloud and has no queued edits; never steal an identity already in use.
+      if (currentUuid.isNotEmpty) {
+        final existingCloudProduct = await client.from('products')
+            .select('id').eq('id', currentUuid)
+            .eq('pharmacy_id', pharmacyId).maybeSingle();
+        if (existingCloudProduct != null) return null;
+        final pending = await db.query('sync_outbox', columns: ['id'],
+            where: "entity_type = 'products' AND entity_uuid = ? AND status IN ('pending','failed','in_progress','conflict')",
+            whereArgs: [currentUuid], limit: 1);
+        if (pending.isNotEmpty) return null;
       }
       final same = (candidate['name'] ?? '').toString().trim() ==
               (remoteProduct['name'] ?? '').toString().trim() &&
