@@ -45,21 +45,41 @@ class _OperationsScreenState extends State<OperationsScreen> {
     return number.toStringAsFixed(number % 1 == 0 ? 0 : 2);
   }
 
+  void _setControllerTextIfChanged(TextEditingController controller, String value) {
+    // Assigning TextEditingController.text from inside onChanged resets the
+    // composing range and can interrupt Burmese/IME input even when text is
+    // identical. Preserve the active composing region whenever possible.
+    if (controller.text != value) {
+      controller.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
+  }
+
   void _selectMedicine(Map<String, Object?> row) {
+    final selectedId = (row['id'] as num).toInt();
+    final selectedName = row['name']?.toString() ?? '';
     setState(() {
-      productId = (row['id'] as num).toInt();
-      medicineSearch.text = row['name']?.toString() ?? '';
+      productId = selectedId;
+      _setControllerTextIfChanged(medicineSearch, selectedName);
       if (widget.mode == 'Purchases') {
-        cost.text = _formatMoney(row['latest_buying_cost']);
-        price.text = _formatMoney(row['latest_selling_price']);
-        supplier.text = (row['latest_supplier'] ?? '').toString();
+        _setControllerTextIfChanged(cost, _formatMoney(row['latest_buying_cost']));
+        _setControllerTextIfChanged(price, _formatMoney(row['latest_selling_price']));
+        _setControllerTextIfChanged(supplier, (row['latest_supplier'] ?? '').toString());
       } else if (widget.mode == 'Sales') {
-        price.text = _formatMoney(row['price']);
+        _setControllerTextIfChanged(price, _formatMoney(row['price']));
       }
     });
   }
 
   void _onMedicineSearchChanged(String value) {
+    final composing = medicineSearch.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      // Do not auto-select/rewrite the field while the keyboard is composing
+      // a multi-codepoint Myanmar character.
+      return;
+    }
     final query = value.trim().toLowerCase();
     if (query.isEmpty) {
       setState(() {
@@ -793,8 +813,8 @@ class _OperationsScreenState extends State<OperationsScreen> {
           const SizedBox(height: 12),
           field(qty, 'အရေအတွက်', type: const TextInputType.numberWithOptions(decimal: true), onChanged: widget.mode == 'Sales' ? (_) => setState(() {}) : null),
           if (widget.mode == 'Purchases') ...[
-            field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
-            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
+            field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number),
+            field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number),
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: TextField(
@@ -809,7 +829,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                 ),
               ),
             ),
-            field(supplier, 'Supplier', onChanged: (_) => setState(() {})),
+            field(supplier, 'Supplier'),
           ] else ...[
             if (productId != null)
               Builder(builder: (context) {
