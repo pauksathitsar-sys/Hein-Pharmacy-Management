@@ -626,6 +626,9 @@ class AndroidCloudPullService {
       final candidate = candidates.single;
       final currentUuid = (candidate['cloud_uuid'] ?? '').toString().trim();
       if (currentUuid.isNotEmpty && currentUuid != cloudProductUuid) return null;
+      if (currentUuid.isEmpty && (candidate['sync_status'] ?? 'local') != 'synced') {
+        return null;
+      }
       final same = (candidate['name'] ?? '').toString().trim() ==
               (remoteProduct['name'] ?? '').toString().trim() &&
           (candidate['name_key'] ?? '').toString().trim() == remoteNameKey &&
@@ -634,10 +637,6 @@ class AndroidCloudPullService {
               ((remoteProduct['min_stock'] as num?)?.toDouble() ?? 0);
       if (!same) return null;
       final localId = (candidate['id'] as num).toInt();
-      final pending = await db.query('sync_outbox', columns: ['id'],
-          where: "entity_type = 'products' AND entity_uuid = ? AND status IN ('pending','failed','in_progress','conflict')",
-          whereArgs: [currentUuid.isEmpty ? 'local:$localId' : currentUuid], limit: 1);
-      if (pending.isNotEmpty) return null;
       await db.update('products', {
         'cloud_uuid': cloudProductUuid,
         'sync_status': 'synced',
