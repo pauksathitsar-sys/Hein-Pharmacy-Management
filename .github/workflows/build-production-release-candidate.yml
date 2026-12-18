@@ -7,10 +7,12 @@ on:
       - fix/windows-cloud-sync-production-errors
       - fix/sales-sync-historical-stock-snapshot-clean
       - fix/sales-sync-same-timestamp-movement
+      - feature/purchase-price-supplier-history
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
       - fix/windows-cloud-sync-production-errors
+      - fix/windows-sqlite-database-location
   workflow_dispatch:
 
 permissions:
