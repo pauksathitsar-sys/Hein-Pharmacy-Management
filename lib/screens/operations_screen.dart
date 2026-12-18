@@ -39,6 +39,119 @@ class _OperationsScreenState extends State<OperationsScreen> {
     return q * p;
   }
 
+  String _formatMoney(Object? value) {
+    if (value is! num) return '';
+    final number = value.toDouble();
+    return number.toStringAsFixed(number % 1 == 0 ? 0 : 2);
+  }
+
+  void _selectMedicine(Map<String, Object?> row) {
+    setState(() {
+      productId = (row['id'] as num).toInt();
+      medicineSearch.text = row['name']?.toString() ?? '';
+      if (widget.mode == 'Purchases') {
+        cost.text = _formatMoney(row['latest_buying_cost']);
+        price.text = _formatMoney(row['latest_selling_price']);
+        supplier.text = (row['latest_supplier'] ?? '').toString();
+      } else if (widget.mode == 'Sales') {
+        price.text = _formatMoney(row['price']);
+      }
+    });
+  }
+
+  void _onMedicineSearchChanged(String value) {
+    final query = value.trim().toLowerCase();
+    if (query.isEmpty) {
+      setState(() {
+        productId = null;
+        if (widget.mode == 'Purchases') {
+          cost.clear();
+          price.clear();
+          supplier.clear();
+        }
+      });
+      return;
+    }
+    final exact = medicineRows.where((row) {
+      final name = (row['name'] ?? '').toString().trim().toLowerCase();
+      final barcodeValue = (row['barcode'] ?? '').toString().trim().toLowerCase();
+      final manufacturerCodes = (row['manufacturer_barcodes'] ?? '')
+          .toString().split(',').map((code) => code.trim().toLowerCase());
+      return name == query || barcodeValue == query ||
+          manufacturerCodes.contains(query);
+    }).toList();
+    if (exact.length == 1) {
+      _selectMedicine(exact.first);
+      return;
+    }
+    setState(() {
+      if (productId != null) {
+        productId = null;
+        if (widget.mode == 'Purchases') {
+          cost.clear();
+          price.clear();
+          supplier.clear();
+        }
+      }
+    });
+  }
+
+  String _priceDifference(String label, Object? previousValue,
+      TextEditingController currentController) {
+    if (previousValue is! num) return '$label: ယခင်မှတ်တမ်း မရှိသေးပါ';
+    final current = double.tryParse(currentController.text.trim());
+    if (current == null) return '$label: အသစ်ထည့်ရန်';
+    final difference = current - previousValue.toDouble();
+    if (difference == 0) return '$label: မပြောင်းပါ';
+    return '$label: ${difference > 0 ? 'တိုး' : 'လျော့'} ${_formatMoney(difference.abs())} MMK';
+  }
+
+  Widget _purchaseHistoryCard(Map<String, Object?> row) {
+    final oldSupplier = (row['latest_supplier'] ?? '').toString().trim();
+    final newSupplier = supplier.text.trim();
+    final supplierChanged = oldSupplier.toLowerCase() != newSupplier.toLowerCase();
+    final date = DateTime.tryParse((row['latest_purchase_date'] ?? '').toString());
+    final dateLabel = date == null
+        ? 'ရက်စွဲ မသိ'
+        : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+    final hasHistory = row['latest_buying_cost'] is num ||
+        row['latest_selling_price'] is num || oldSupplier.isNotEmpty;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              const Icon(Icons.history),
+              const SizedBox(width: 8),
+              Text('နောက်ဆုံးဝယ်ယူမှု အချက်အလက်',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+            ]),
+            const SizedBox(height: 8),
+            if (hasHistory) ...[
+              Text('ရက်စွဲ: $dateLabel'),
+              Text('အရင် Supplier: ${oldSupplier.isEmpty ? 'မရှိ' : oldSupplier}'),
+              Text('အရင်ဝယ်ဈေး: ${_formatMoney(row['latest_buying_cost']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_buying_cost'])} MMK'),
+              Text('အရင်ရောင်းဈေး: ${_formatMoney(row['latest_selling_price']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_selling_price'])} MMK'),
+            ] else
+              const Text('ဒီဆေးအတွက် အရင်ဝယ်ယူမှု မှတ်တမ်းမရှိသေးပါ။'),
+            const Divider(height: 18),
+            Text('ယခုထည့်မည့် အချက်အလက် ကွာခြားမှု',
+                style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 4),
+            Text(_priceDifference('ဝယ်ဈေး', row['latest_buying_cost'], cost)),
+            Text(_priceDifference('ရောင်းဈေး', row['latest_selling_price'], price)),
+            Text(supplierChanged
+                ? 'Supplier: ${oldSupplier.isEmpty ? 'အသစ်' : oldSupplier} → ${newSupplier.isEmpty ? 'မရွေးရသေး' : newSupplier}'
+                : 'Supplier: မပြောင်းပါ'),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> chooseExpiryDate() async {
     final now = DateTime.now();
     final parsed = DateTime.tryParse(expiry.text.trim());
@@ -319,20 +432,11 @@ class _OperationsScreenState extends State<OperationsScreen> {
     final selected = await DatabaseHelper.instance.productByAnyBarcode(scanned);
     if (!mounted) return;
     if (selected != null) {
-      setState(() {
-        medicineRows = [
-          ...medicineRows.where((row) => row['id'] != selected['id']),
-          selected,
-        ];
-        productId = selected['id'] as int;
-        medicineSearch.text = scanned;
-        if (widget.mode == 'Sales') {
-          final sellingPrice = (selected['price'] as num?)?.toDouble() ?? 0;
-          price.text = sellingPrice > 0
-              ? sellingPrice.toStringAsFixed(sellingPrice % 1 == 0 ? 0 : 2)
-              : '';
-        }
-      });
+      medicineRows = [
+        ...medicineRows.where((row) => row['id'] != selected['id']),
+        selected,
+      ];
+      _selectMedicine(selected);
     } else {
       setState(() {
         productId = null;
@@ -629,7 +733,13 @@ class _OperationsScreenState extends State<OperationsScreen> {
               return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 TextField(
                   controller: medicineSearch,
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (value) {
+                    if (widget.mode == 'Purchases') {
+                      _onMedicineSearchChanged(value);
+                    } else {
+                      setState(() {});
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'ဆေးအမည်ရှာရန်',
                     hintText: 'ဆေးနာမည် သို့မဟုတ် Barcode ရိုက်ရှာပါ',
@@ -662,14 +772,9 @@ class _OperationsScreenState extends State<OperationsScreen> {
                     child: Text('${p['name']} (လက်ကျန် ${p['qty']})', overflow: TextOverflow.ellipsis),
                   )).toList(),
                   onChanged: (v) {
-                    setState(() {
-                      productId = v;
-                      final selected = medicineRows.where((p) => p['id'] == v).toList();
-                      if (widget.mode == 'Sales' && selected.isNotEmpty) {
-                        final sellingPrice = (selected.first['price'] as num?)?.toDouble() ?? 0;
-                        price.text = sellingPrice > 0 ? sellingPrice.toStringAsFixed(sellingPrice % 1 == 0 ? 0 : 2) : '';
-                      }
-                    });
+                    final selected = medicineRows.where((p) => p['id'] == v).toList();
+                    if (selected.isNotEmpty) _selectMedicine(selected.first);
+                    else setState(() => productId = null);
                   },
                 ),
                 if (filtered.isEmpty)
@@ -679,10 +784,16 @@ class _OperationsScreenState extends State<OperationsScreen> {
               ]);
             },
           ),
+          if (widget.mode == 'Purchases' && productId != null)
+            Builder(builder: (context) {
+              final selected = medicineRows.where((p) => p['id'] == productId).toList();
+              if (selected.isEmpty) return const SizedBox.shrink();
+              return _purchaseHistoryCard(selected.first);
+            }),
           const SizedBox(height: 12),
           field(qty, 'အရေအတွက်', type: const TextInputType.numberWithOptions(decimal: true), onChanged: widget.mode == 'Sales' ? (_) => setState(() {}) : null),
           if (widget.mode == 'Purchases') ...[
-            field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number),
+            field(cost, 'တစ်ခုဝယ်ဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
             field(price, 'တစ်ခုရောင်းဈေး (MMK)', type: TextInputType.number, onChanged: (_) => setState(() {})),
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -698,7 +809,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                 ),
               ),
             ),
-            field(supplier, 'Supplier'),
+            field(supplier, 'Supplier', onChanged: (_) => setState(() {})),
           ] else ...[
             if (productId != null)
               Builder(builder: (context) {
