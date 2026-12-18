@@ -127,48 +127,53 @@ class _OperationsScreenState extends State<OperationsScreen> {
   }
 
   Widget _purchaseHistoryCard(Map<String, Object?> row) {
-    final oldSupplier = (row['latest_supplier'] ?? '').toString().trim();
-    final newSupplier = supplier.text.trim();
-    final supplierChanged = oldSupplier.toLowerCase() != newSupplier.toLowerCase();
-    final date = DateTime.tryParse((row['latest_purchase_date'] ?? '').toString());
-    final dateLabel = date == null
-        ? 'ရက်စွဲ မသိ'
-        : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-    final hasHistory = row['latest_buying_cost'] is num ||
-        row['latest_selling_price'] is num || oldSupplier.isNotEmpty;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              const Icon(Icons.history),
-              const SizedBox(width: 8),
-              Text('နောက်ဆုံးဝယ်ယူမှု အချက်အလက်',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
-            ]),
-            const SizedBox(height: 8),
-            if (hasHistory) ...[
-              Text('ရက်စွဲ: $dateLabel'),
-              Text('အရင် Supplier: ${oldSupplier.isEmpty ? 'မရှိ' : oldSupplier}'),
-              Text('အရင်ဝယ်ဈေး: ${_formatMoney(row['latest_buying_cost']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_buying_cost'])} MMK'),
-              Text('အရင်ရောင်းဈေး: ${_formatMoney(row['latest_selling_price']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_selling_price'])} MMK'),
-            ] else
-              const Text('ဒီဆေးအတွက် အရင်ဝယ်ယူမှု မှတ်တမ်းမရှိသေးပါ။'),
-            const Divider(height: 18),
-            Text('ယခုထည့်မည့် အချက်အလက် ကွာခြားမှု',
-                style: Theme.of(context).textTheme.labelLarge),
-            const SizedBox(height: 4),
-            Text(_priceDifference('ဝယ်ဈေး', row['latest_buying_cost'], cost)),
-            Text(_priceDifference('ရောင်းဈေး', row['latest_selling_price'], price)),
-            Text(supplierChanged
-                ? 'Supplier: ${oldSupplier.isEmpty ? 'အသစ်' : oldSupplier} → ${newSupplier.isEmpty ? 'မရွေးရသေး' : newSupplier}'
-                : 'Supplier: မပြောင်းပါ'),
-          ],
-        ),
-      ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([cost, price, supplier]),
+      builder: (context, _) {
+        final oldSupplier = (row['latest_supplier'] ?? '').toString().trim();
+        final newSupplier = supplier.text.trim();
+        final supplierChanged = oldSupplier.toLowerCase() != newSupplier.toLowerCase();
+        final date = DateTime.tryParse((row['latest_purchase_date'] ?? '').toString());
+        final dateLabel = date == null
+            ? 'ရက်စွဲ မသိ'
+            : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+        final hasHistory = row['latest_buying_cost'] is num ||
+            row['latest_selling_price'] is num || oldSupplier.isNotEmpty;
+        return Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const Icon(Icons.history),
+                  const SizedBox(width: 8),
+                  Text('နောက်ဆုံးဝယ်ယူမှု အချက်အလက်',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+                ]),
+                const SizedBox(height: 8),
+                if (hasHistory) ...[
+                  Text('ရက်စွဲ: $dateLabel'),
+                  Text('အရင် Supplier: ${oldSupplier.isEmpty ? 'မရှိ' : oldSupplier}'),
+                  Text('အရင်ဝယ်ဈေး: ${_formatMoney(row['latest_buying_cost']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_buying_cost'])} MMK'),
+                  Text('အရင်ရောင်းဈေး: ${_formatMoney(row['latest_selling_price']).isEmpty ? 'မရှိ' : _formatMoney(row['latest_selling_price'])} MMK'),
+                ] else
+                  const Text('ဒီဆေးအတွက် အရင်ဝယ်ယူမှု မှတ်တမ်းမရှိသေးပါ။'),
+                const Divider(height: 18),
+                Text('ယခုထည့်မည့် အချက်အလက် ကွာခြားမှု',
+                    style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 4),
+                Text(_priceDifference('ဝယ်ဈေး', row['latest_buying_cost'], cost)),
+                Text(_priceDifference('ရောင်းဈေး', row['latest_selling_price'], price)),
+                Text(supplierChanged
+                    ? 'Supplier: ${oldSupplier.isEmpty ? 'အသစ်' : oldSupplier} → ${newSupplier.isEmpty ? 'မရွေးရသေး' : newSupplier}'
+                    : 'Supplier: မပြောင်းပါ'),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
