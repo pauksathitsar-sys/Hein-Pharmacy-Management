@@ -650,6 +650,16 @@ class AndroidCloudPullService {
               ((remoteProduct['min_stock'] as num?)?.toDouble() ?? 0);
       if (!same) return null;
       final localId = (candidate['id'] as num).toInt();
+      // Do not attempt to claim a Cloud UUID already linked to another local
+      // product. The local unique index is a final guard, not a conflict policy.
+      final cloudUuidOwner = await db.query(
+        'products',
+        columns: ['id'],
+        where: 'cloud_uuid = ? AND id <> ?',
+        whereArgs: [cloudProductUuid, localId],
+        limit: 1,
+      );
+      if (cloudUuidOwner.isNotEmpty) return null;
       // The candidate may already carry an obsolete local-only UUID.
       // Earlier guards prove that UUID is not present in Cloud and has no
       // pending product writes. Compare-and-set against the exact observed
@@ -732,6 +742,10 @@ class AndroidCloudPullService {
                 await txn.update('stock_adjustments', {'created_at': cloudCreatedAt},
                     where: 'id = ?', whereArgs: [local['id']]);
               }
+              // A previous pull may have recorded a missing-product conflict.
+              // Close it only after the existing local adjustment matches every
+              // immutable Cloud business field and its timestamp is reconciled.
+              await _resolveStockAdjustmentPullConflicts(txn, cloudId);
               unchanged++;
             } else {
               await _recordConflict(txn, 'stock_adjustments', cloudId,
@@ -756,6 +770,9 @@ class AndroidCloudPullService {
           try {
             await txn.insert('stock_adjustments', values,
                 conflictAlgorithm: ConflictAlgorithm.abort);
+            // The new local row is now a verified copy of the Cloud adjustment.
+            // Resolve only the earlier pull/link conflict for this exact UUID.
+            await _resolveStockAdjustmentPullConflicts(txn, cloudId);
             inserted++;
           } catch (e) {
             await _recordConflict(txn, 'stock_adjustments', cloudId,
@@ -1898,6 +1915,23 @@ class AndroidCloudPullService {
     }
     return {'status':'completed','received':received,'inserted':inserted,
       'unchanged':unchanged,'conflicts':conflicts};
+  }
+
+  Future<void> _resolveStockAdjustmentPullConflicts(
+    Transaction txn,
+    String cloudId,
+  ) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await txn.update(
+      'sync_conflicts',
+      {'resolved_at': now},
+      where: "entity_type = ? AND entity_uuid = ? AND resolved_at IS NULL AND reason LIKE ?",
+      whereArgs: [
+        'stock_adjustments',
+        cloudId,
+        'Cloud Stock Adjustment ကို ပြန်ယူ၍မရပါ:%',
+      ],
+    );
   }
 
   Future<void> _recordConflict(
