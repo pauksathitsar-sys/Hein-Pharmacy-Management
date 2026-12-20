@@ -11,7 +11,11 @@ class _StockAdjustmentScreenState extends State<StockAdjustmentScreen> {
   final search = TextEditingController();
   final counted = TextEditingController();
   final reason = TextEditingController();
+  final buyingCost = TextEditingController();
+  final sellingPrice = TextEditingController();
   List<Map<String, Object?>> products = [];
+  List<Map<String, Object?>> batches = [];
+  Map<String, Object?>? selectedBatch;
   Map<String, Object?>? selected;
   bool busy = false;
 
@@ -23,7 +27,70 @@ class _StockAdjustmentScreenState extends State<StockAdjustmentScreen> {
   @override
   void initState() { super.initState(); load(); }
   @override
-  void dispose() { search.dispose(); counted.dispose(); reason.dispose(); super.dispose(); }
+  void dispose() { search.dispose(); counted.dispose(); reason.dispose(); buyingCost.dispose(); sellingPrice.dispose(); super.dispose(); }
+
+  String money(Object? value) {
+    if (value is! num) return '';
+    final number = value.toDouble();
+    return number.toStringAsFixed(number % 1 == 0 ? 0 : 2);
+  }
+
+  Future<void> loadBatches(int productId) async {
+    final rows = await DatabaseHelper.instance.stockAdjustmentBatches(productId);
+    if (!mounted) return;
+    setState(() {
+      batches = rows;
+      selectedBatch = null;
+      buyingCost.clear();
+      sellingPrice.clear();
+    });
+  }
+
+  void chooseBatch(Map<String, Object?> batch) {
+    setState(() {
+      selectedBatch = batch;
+      buyingCost.text = money(batch['buying_cost']);
+      sellingPrice.text = money(batch['selling_price']);
+    });
+  }
+
+  Future<void> saveBatchPrices() async {
+    final product = selected;
+    final batch = selectedBatch;
+    if (product == null || batch == null) return;
+    final costText = buyingCost.text.trim();
+    final priceText = sellingPrice.text.trim();
+    final cost = costText.isEmpty ? null : double.tryParse(costText);
+    final price = priceText.isEmpty ? null : double.tryParse(priceText);
+    if ((costText.isNotEmpty && (cost == null || !cost.isFinite || cost < 0)) ||
+        (priceText.isNotEmpty && (price == null || !price.isFinite || price < 0)) ||
+        (cost == null && price == null)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ဝယ်ဈေး သို့မဟုတ် ရောင်းဈေးကို မှန်ကန်စွာ ဖြည့်ပါ')));
+      return;
+    }
+    final oldCost = batch['buying_cost'];
+    final oldPrice = batch['selling_price'];
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Batch ဈေးနှုန်းပြောင်းလဲမှု အတည်ပြုရန်'),
+      content: Text('Batch ID: ${batch['id']}\nလက်ကျန်: ${batch['qty']} ခု\nဝယ်ဈေး: ${cost == null ? money(oldCost) : money(cost)} MMK\nရောင်းဈေး: ${price == null ? money(oldPrice) : money(price)} MMK\n\nရွေးချယ်ထားသော Batch တစ်ခုတည်းကိုသာ ပြောင်းလဲမည်။ အရင်အရောင်း/အဝယ်မှတ်တမ်းများ မပြောင်းပါ။'),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('မလုပ်တော့ပါ')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('အတည်ပြုသိမ်းမည်'))],
+    ));
+    if (ok != true) return;
+    setState(() => busy = true);
+    try {
+      await DatabaseHelper.instance.adjustBatchPrices(
+        productId: product['id'] as int,
+        batchId: batch['id'] as int,
+        buyingCost: cost,
+        sellingPrice: price,
+      );
+      await loadBatches(product['id'] as int);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ရွေးချယ်ထားသော Batch ၏ ဈေးနှုန်းများ ပြင်ဆင်ပြီးပါပြီ။ Cloud Sync အတွက် စာရင်းသွင်းထားပါသည်။')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ဈေးနှုန်းပြင်ဆင်မှု မအောင်မြင်ပါ: $e')));
+    } finally { if (mounted) setState(() => busy = false); }
+  }
 
   double get currentQty => (selected?['qty'] as num?)?.toDouble() ?? 0;
   double? get difference {
@@ -65,9 +132,32 @@ class _StockAdjustmentScreenState extends State<StockAdjustmentScreen> {
       const SizedBox(height: 8),
       if (selected == null) ...products.take(30).map((p) => ListTile(
         title: Text('${p['name']}'), subtitle: Text('လက်ရှိလက်ကျန်: ${p['qty']} ခု'),
-        trailing: const Icon(Icons.chevron_right), onTap: () => setState(() { selected = p; counted.text = '${p['qty']}'; }),
+        trailing: const Icon(Icons.chevron_right), onTap: () { setState(() { selected = p; counted.text = '${p['qty']}'; }); loadBatches(p['id'] as int); },
       )) else ...[
-        Card(child: ListTile(title: Text('${selected!['name']}'), subtitle: Text('App လက်ကျန်: $currentQty ခု'), trailing: TextButton(onPressed: () => setState(() { selected = null; counted.clear(); }), child: const Text('ပြောင်းရွေးမည်')))),
+        Card(child: ListTile(title: Text('${selected!['name']}'), subtitle: Text('App လက်ကျန်: $currentQty ခု'), trailing: TextButton(onPressed: () => setState(() { selected = null; selectedBatch = null; batches = []; counted.clear(); buyingCost.clear(); sellingPrice.clear(); }), child: const Text('ပြောင်းရွေးမည်')))),
+        const SizedBox(height: 8),
+        const Text('Batch ဈေးနှုန်း ချိန်ညှိရန်', style: TextStyle(fontWeight: FontWeight.bold)),
+        const Text('ဆေးတစ်မျိုးလုံးကို မပြောင်းဘဲ ရွေးချယ်ထားသော Batch တစ်ခုတည်းကိုသာ ပြင်ဆင်ပါမည်။'),
+        if (batches.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('ပြင်ဆင်နိုင်သော လက်ကျန် Batch မရှိပါ။')),
+        ...batches.map((batch) => Card(
+          child: ListTile(
+            selected: selectedBatch?['id'] == batch['id'],
+            title: Text('Batch #${batch['id']}  •  လက်ကျန် ${batch['qty']} ခု'),
+            subtitle: Text('သက်တမ်း: ${batch['expiry_date'] ?? 'မသတ်မှတ်'} | ဝယ်ဈေး ${money(batch['buying_cost'])} | ရောင်းဈေး ${money(batch['selling_price'])}'),
+            trailing: const Icon(Icons.edit),
+            onTap: () => chooseBatch(batch),
+          ),
+        )),
+        if (selectedBatch != null) ...[
+          Text('ရွေးထားသော Batch #${selectedBatch!['id']} အတွက် ဈေးနှုန်း', style: const TextStyle(fontWeight: FontWeight.w600)),
+          TextField(controller: buyingCost, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'ဝယ်ဈေး (MMK) — မပြောင်းလိုပါက မဖျက်ပါနှင့်', border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          TextField(controller: sellingPrice, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'ရောင်းဈေး (MMK) — မပြောင်းလိုပါက မဖျက်ပါနှင့်', border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          FilledButton.icon(onPressed: busy ? null : saveBatchPrices, icon: const Icon(Icons.price_change), label: const Text('ရွေးထားသော Batch ဈေးနှုန်း သိမ်းမည်')),
+        ],
+        const Divider(height: 24),
+        const Text('Stock အရေအတွက် ချိန်ညှိရန်', style: TextStyle(fontWeight: FontWeight.bold)),
         TextField(controller: counted, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'လက်တွေ့ရေတွက်ထားသော အရေအတွက်', border: OutlineInputBorder()), onChanged: (_) => setState(() {})),
         const SizedBox(height: 10),
         Text('ကွာခြားချက်: ${difference?.toStringAsFixed(2) ?? '-'} ခု'),
