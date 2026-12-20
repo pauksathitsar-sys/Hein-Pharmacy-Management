@@ -445,7 +445,11 @@ class DatabaseHelper {
     return db.rawQuery("""
       SELECT p.id,p.name,p.barcode,
         (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
-        COALESCE(SUM(b.qty),0) AS qty,COALESCE(MAX(b.selling_price),0) AS price,
+        COALESCE(SUM(b.qty),0) AS qty,COALESCE((
+          SELECT b_price.selling_price FROM batches b_price
+          WHERE b_price.product_id=p.id AND b_price.deleted_at IS NULL
+          ORDER BY b_price.created_at DESC,b_price.id DESC LIMIT 1
+        ),0) AS price,
         (SELECT b2.buying_cost FROM batches b2
           WHERE b2.product_id=p.id AND b2.deleted_at IS NULL
           ORDER BY b2.created_at DESC,b2.id DESC LIMIT 1) AS latest_buying_cost,
@@ -621,7 +625,11 @@ class DatabaseHelper {
       SELECT p.id,p.name,p.barcode,
         (SELECT GROUP_CONCAT(pb.barcode, ', ') FROM product_barcodes pb WHERE pb.product_id=p.id) AS manufacturer_barcodes,
         COALESCE((SELECT SUM(b.qty) FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL),0) AS qty,
-        COALESCE((SELECT MAX(b.selling_price) FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL),0) AS price,
+        COALESCE((
+          SELECT b_price.selling_price FROM batches b_price
+          WHERE b_price.product_id=p.id AND b_price.deleted_at IS NULL
+          ORDER BY b_price.created_at DESC,b_price.id DESC LIMIT 1
+        ),0) AS price,
         (SELECT b.buying_cost FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL ORDER BY b.created_at DESC,b.id DESC LIMIT 1) AS latest_buying_cost,
         (SELECT b.selling_price FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL ORDER BY b.created_at DESC,b.id DESC LIMIT 1) AS latest_selling_price,
         (SELECT b.supplier FROM batches b WHERE b.product_id=p.id AND b.deleted_at IS NULL ORDER BY b.created_at DESC,b.id DESC LIMIT 1) AS latest_supplier,
