@@ -1222,8 +1222,8 @@ class DatabaseHelper {
           "SELECT COALESCE(SUM(qty), 0) AS total FROM batches WHERE product_id = ? AND deleted_at IS NULL",
           [productId],
         );
-        final totalBefore = (totalRows.first['total'] as num?)?.toDouble() ?? 0;
-        final totalAfter = totalBefore + difference;
+        final totalAfter = (totalRows.first['total'] as num?)?.toDouble() ?? 0;
+        final totalBefore = totalAfter - difference;
         final adjustmentId = await txn.insert('stock_adjustments', {
           'product_id': productId,
           'system_qty': totalBefore,
