@@ -9,6 +9,7 @@ on:
       - fix/sales-sync-same-timestamp-movement
       - feature/purchase-price-supplier-history
       - fix/stock-adjustment-cloud-link-and-text-input
+      - fix/latest-batch-price-display
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
