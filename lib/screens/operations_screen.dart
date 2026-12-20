@@ -104,14 +104,15 @@ class _OperationsScreenState extends State<OperationsScreen> {
       _selectMedicine(exact.first);
       return;
     }
+    // Rebuild the filtered dropdown on every completed keystroke.
+    // Previously this only rebuilt when a medicine was already selected,
+    // so typing a partial medicine name left the old full list on screen.
     setState(() {
-      if (productId != null) {
-        productId = null;
-        if (widget.mode == 'Purchases') {
-          cost.clear();
-          price.clear();
-          supplier.clear();
-        }
+      productId = null;
+      if (widget.mode == 'Purchases') {
+        cost.clear();
+        price.clear();
+        supplier.clear();
       }
     });
   }
