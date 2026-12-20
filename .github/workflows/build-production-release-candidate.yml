@@ -11,6 +11,7 @@ on:
       - fix/stock-adjustment-cloud-link-and-text-input
       - fix/latest-batch-price-display
       - fix/android-product-uuid-relink-condition
+      - fix/resolve-recovered-stock-adjustment-conflicts
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
