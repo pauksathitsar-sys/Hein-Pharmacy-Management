@@ -242,6 +242,15 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     return changed;
   }
 
+  double? _parseSupplierNumber(String? value) {
+    var raw = (value ?? '').trim();
+    const burmese = '၀၁၂၃၄၅၆၇၈၉';
+    for (var i = 0; i < burmese.length; i++) {
+      raw = raw.replaceAll(burmese[i], '$i');
+    }
+    return double.tryParse(raw.replaceAll(',', '').replaceAll(' ', ''));
+  }
+
   Future<bool> _editSupplierBatch(
     String supplierName, int productId, Map<String, Object?> batch,
   ) async {
@@ -268,7 +277,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(labelText: 'အရေအတွက် (ခု)'),
                     validator: (v) {
-                      final n = double.tryParse((v ?? '').trim());
+                      final n = _parseSupplierNumber(v);
                       return n == null || !n.isFinite || n < 0 ? 'အရေအတွက် မှန်ကန်စွာ ဖြည့်ပါ' : null;
                     },
                   ),
@@ -301,7 +310,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                           tooltip: 'ရက်စွဲရွေးရန်',
                           icon: const Icon(Icons.calendar_month),
                           onPressed: () async {
-                            final current = DateTime.tryParse(expiry.text) ?? DateTime.now();
+                            final parsed = DateTime.tryParse(expiry.text);
+                            final today = DateTime.now();
+                            final current = parsed == null ||
+                                    parsed.isBefore(DateTime(2000)) ||
+                                    parsed.isAfter(DateTime(2100))
+                                ? today
+                                : parsed;
                             final picked = await showDatePicker(
                               context: dialogContext,
                               initialDate: current,
@@ -340,9 +355,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                     supplierName: supplierName,
                     productId: productId,
                     batchId: (batch['batch_id'] as num).toInt(),
-                    qty: double.parse(qty.text.trim()),
-                    buyingCost: double.parse(cost.text.trim()),
-                    sellingPrice: double.parse(price.text.trim()),
+                    qty: _parseSupplierNumber(qty.text)!,
+                    buyingCost: _parseSupplierNumber(cost.text)!,
+                    sellingPrice: _parseSupplierNumber(price.text)!,
                     expiryDate: expiry.text.trim().isEmpty ? null : expiry.text.trim(),
                   );
                   if (dialogContext.mounted) Navigator.pop(dialogContext, true);
