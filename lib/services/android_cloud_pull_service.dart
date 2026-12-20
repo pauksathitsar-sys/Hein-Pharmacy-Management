@@ -650,13 +650,18 @@ class AndroidCloudPullService {
               ((remoteProduct['min_stock'] as num?)?.toDouble() ?? 0);
       if (!same) return null;
       final localId = (candidate['id'] as num).toInt();
-      await db.update('products', {
+      // The candidate may already carry an obsolete local-only UUID.
+      // Earlier guards prove that UUID is not present in Cloud and has no
+      // pending product writes. Compare-and-set against the exact observed
+      // UUID (including NULL/blank) so the safe relink is not silently skipped.
+      final relinkedRows = await db.update('products', {
         'cloud_uuid': cloudProductUuid,
         'sync_status': 'synced',
         'sync_version': (remoteProduct['version'] as num?)?.toInt() ?? 1,
         'sync_updated_at': remoteProduct['updated_at']?.toString(),
-      }, where: 'id = ? AND (cloud_uuid IS NULL OR TRIM(cloud_uuid) = ?)',
-          whereArgs: [localId, '']);
+      }, where: 'id = ? AND COALESCE(TRIM(cloud_uuid), \'\') = ?',
+          whereArgs: [localId, currentUuid]);
+      if (relinkedRows != 1) return null;
       final linked = await db.query('products', columns: ['cloud_uuid'],
           where: 'id = ?', whereArgs: [localId], limit: 1);
       if (linked.isEmpty || (linked.first['cloud_uuid'] ?? '').toString() != cloudProductUuid) return null;
