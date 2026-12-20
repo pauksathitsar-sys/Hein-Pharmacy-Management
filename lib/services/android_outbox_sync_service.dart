@@ -318,7 +318,7 @@ class AndroidOutboxSyncService {
         throw StateError('လျော့ချမည့် Cloud Batch မတွေ့ပါ');
       }
 
-      final change = batchChanges.putIfAbsent(batchUuid, () => {
+      batchChanges.putIfAbsent(batchUuid, () => {
         'id': batchUuid,
         'new_qty': localQty,
         'expected_qty': expectedQty,
