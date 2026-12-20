@@ -12,6 +12,7 @@ on:
       - fix/latest-batch-price-display
       - fix/android-product-uuid-relink-condition
       - fix/resolve-recovered-stock-adjustment-conflicts
+      - feature/supplier-batch-management-and-purchase-search
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
