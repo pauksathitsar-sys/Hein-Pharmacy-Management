@@ -136,6 +136,57 @@ class StockAdjustmentConflictResolutionGuards(unittest.TestCase):
         self.assertIn("if (cloudUuidOwner.isNotEmpty) return null;", resolver)
 
 
+class SupplierBatchManagementGuards(unittest.TestCase):
+    def test_purchase_search_rebuilds_for_partial_query(self):
+        source = (ROOT / "lib/screens/operations_screen.dart").read_text(encoding="utf-8")
+        method = source.split("void _onMedicineSearchChanged", 1)[1].split(
+            "String _priceDifference", 1
+        )[0]
+        self.assertIn("Rebuild the filtered dropdown on every completed keystroke", method)
+        self.assertIn("setState(() {", method)
+        self.assertIn("productId = null;", method)
+
+    def test_supplier_medicine_list_is_searchable_and_batch_scoped(self):
+        source = (ROOT / "lib/screens/suppliers_screen.dart").read_text(encoding="utf-8")
+        self.assertIn("ဒီ Supplier ထဲက ဆေးအမည် ရှာရန်", source)
+        self.assertIn("_showSupplierMedicineBatches", source)
+        self.assertIn("_editSupplierBatch", source)
+        helper = (ROOT / "lib/database/database_helper.dart").read_text(encoding="utf-8")
+        self.assertIn("supplierMedicineBatches(", helper)
+        self.assertIn("LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))", helper)
+        self.assertIn("updateSupplierBatch(", helper)
+
+    def test_supplier_batch_quantity_edit_uses_audited_stock_adjustment(self):
+        helper = (ROOT / "lib/database/database_helper.dart").read_text(encoding="utf-8")
+        method = helper.split("Future<void> updateSupplierBatch", 1)[1].split(
+            "Future<int> addSupplier", 1
+        )[0]
+        for fragment in [
+            "'stock_adjustment_in'",
+            "'stock_adjustment_out'",
+            "'adjustment_id': adjustmentId",
+            "_queueSyncRow(txn, 'batches', batchId)",
+            "_queueSyncRow(txn, 'stock_movements', movementId)",
+            "_queueSyncRow(txn, 'stock_adjustments', adjustmentId)",
+        ]:
+            self.assertIn(fragment, method)
+
+    def test_existing_cloud_batch_inbound_adjustment_uses_compare_and_set(self):
+        source = (ROOT / "lib/services/android_outbox_sync_service.dart").read_text(encoding="utf-8")
+        method = source.split("Future<Map<String, dynamic>> _syncStockAdjustment", 1)[1].split(
+            "Future<void> _markTransactionRowsSynced", 1
+        )[0]
+        self.assertIn(".from('batches')", method)
+        self.assertIn("final existsInCloud = cloudBatch != null;", method)
+        self.assertIn("localQty - qty", method)
+        self.assertIn("localQty + qty", method)
+
+    def test_standalone_stock_adjustment_menu_entry_is_removed(self):
+        source = (ROOT / "lib/main.dart").read_text(encoding="utf-8")
+        self.assertNotIn("_menuTile(t('Stock ချိန်ညှိရန်', 'Stock Adjustment')", source)
+        self.assertNotIn("route == 'Stock Adjustment'", source)
+
+
 class SourceSafetyGuards(unittest.TestCase):
     def test_sync_source_keeps_matching_and_fail_closed_guards(self):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
