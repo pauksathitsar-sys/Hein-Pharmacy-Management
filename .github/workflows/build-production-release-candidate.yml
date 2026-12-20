@@ -10,6 +10,7 @@ on:
       - feature/purchase-price-supplier-history
       - fix/stock-adjustment-cloud-link-and-text-input
       - fix/latest-batch-price-display
+      - feature/stock-adjustment-batch-prices
   pull_request:
     branches:
       - staging/stock-cleanup-supplier-audit
