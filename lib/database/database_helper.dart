@@ -985,6 +985,45 @@ class DatabaseHelper {
     });
   }
 
+  Future<List<Map<String, Object?>>> stockAdjustmentBatches(int productId) async {
+    final db = await database;
+    return db.query(
+      'batches',
+      columns: ['id', 'qty', 'buying_cost', 'selling_price', 'expiry_date', 'supplier', 'created_at'],
+      where: 'product_id=? AND deleted_at IS NULL AND qty>0',
+      whereArgs: [productId],
+      orderBy: 'created_at DESC, id DESC',
+    );
+  }
+
+  Future<void> adjustBatchPrices({
+    required int productId,
+    required int batchId,
+    double? buyingCost,
+    double? sellingPrice,
+  }) async {
+    if ((buyingCost == null && sellingPrice == null) ||
+        (buyingCost != null && (!buyingCost.isFinite || buyingCost < 0)) ||
+        (sellingPrice != null && (!sellingPrice.isFinite || sellingPrice < 0))) {
+      throw Exception('ဝယ်ဈေး သို့မဟုတ် ရောင်းဈေးကို မှန်ကန်စွာ ဖြည့်ပါ');
+    }
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'batches',
+        where: 'id=? AND product_id=? AND deleted_at IS NULL',
+        whereArgs: [batchId, productId],
+        limit: 1,
+      );
+      if (rows.isEmpty) throw Exception('ရွေးချယ်ထားသော Batch ကို မတွေ့ပါ');
+      final values = <String, Object?>{};
+      if (buyingCost != null) values['buying_cost'] = buyingCost;
+      if (sellingPrice != null) values['selling_price'] = sellingPrice;
+      await txn.update('batches', values, where: 'id=?', whereArgs: [batchId]);
+      await _queueSyncRow(txn, 'batches', batchId);
+    });
+  }
+
   Future<List<Map<String, Object?>>> stockAdjustmentHistory({int? productId}) async {
     final db = await database;
     return db.rawQuery("""
