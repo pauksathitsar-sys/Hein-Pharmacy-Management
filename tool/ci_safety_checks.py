@@ -100,6 +100,42 @@ class SaleMovementMatchingTests(unittest.TestCase):
         self.assertEqual(self.mapping_for_sale(1, 7), [])
 
 
+class StockAdjustmentConflictResolutionGuards(unittest.TestCase):
+    def test_recovered_adjustment_conflicts_resolve_only_after_verified_local_match(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        pull = source.split("Future<Map<String, dynamic>> pullStockAdjustments", 1)[1].split(
+            "Future<Map<String, dynamic>> pullStockMovements", 1
+        )[0]
+        self.assertEqual(
+            pull.count("_resolveStockAdjustmentPullConflicts(txn, cloudId)"),
+            2,
+        )
+        self.assertIn("if (same)", pull)
+        self.assertIn("await txn.insert('stock_adjustments', values", pull)
+        self.assertIn("await _resolveStockAdjustmentPullConflicts(txn, cloudId)", pull)
+
+    def test_conflict_resolution_is_scoped_to_prior_pull_link_errors(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        helper = source.split("Future<void> _resolveStockAdjustmentPullConflicts", 1)[1].split(
+            "Future<void> _recordConflict", 1
+        )[0]
+        for fragment in [
+            "'stock_adjustments'",
+            "'Cloud Stock Adjustment ကို ပြန်ယူ၍မရပါ:%'",
+            "resolved_at IS NULL",
+            "'resolved_at': now",
+        ]:
+            self.assertIn(fragment, helper)
+
+    def test_product_uuid_relink_checks_local_uuid_owner_before_update(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        resolver = source.split("Future<int?> resolveProduct", 1)[1].split(
+            "var received = 0, inserted = 0, unchanged = 0, conflicts = 0;", 1
+        )[0]
+        self.assertIn("cloud_uuid = ? AND id <> ?", resolver)
+        self.assertIn("if (cloudUuidOwner.isNotEmpty) return null;", resolver)
+
+
 class SourceSafetyGuards(unittest.TestCase):
     def test_sync_source_keeps_matching_and_fail_closed_guards(self):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
