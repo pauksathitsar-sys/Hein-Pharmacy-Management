@@ -295,19 +295,39 @@ class AndroidOutboxSyncService {
       if (qty == null || qty <= 0 || localQty == null || localQty < 0) {
         throw StateError('Adjustment Movement Qty မမှန်ပါ');
       }
+      // An inbound adjustment can either create a genuinely new batch
+      // (the original stock-count flow) or increase an existing batch
+      // (supplier batch editing). Ask Cloud which case applies so the RPC
+      // inserts only new batches and compare-and-sets existing ones.
+      final cloudBatch = await client
+          .from('batches')
+          .select('id')
+          .eq('id', batchUuid)
+          .eq('pharmacy_id', pharmacyId)
+          .maybeSingle();
+      final existsInCloud = cloudBatch != null;
+      double? expectedQty;
+      if (existsInCloud) {
+        expectedQty = kind == 'stock_adjustment_in'
+            ? localQty - qty
+            : localQty + qty;
+        if (expectedQty < 0) {
+          throw StateError('Cloud Batch မူလအရေအတွက် မမှန်ပါ');
+        }
+      } else if (kind == 'stock_adjustment_out') {
+        throw StateError('လျော့ချမည့် Cloud Batch မတွေ့ပါ');
+      }
+
       final change = batchChanges.putIfAbsent(batchUuid, () => {
         'id': batchUuid,
         'new_qty': localQty,
-        'expected_qty': kind == 'stock_adjustment_in' ? null : localQty,
+        'expected_qty': expectedQty,
         'buying_cost': batch['buying_cost'] ?? 0,
         'selling_price': batch['selling_price'] ?? 0,
         'expiry_date': batch['expiry_date'],
         'supplier_name': batch['supplier'],
         'source_key': batch['source_key'],
       });
-      if (kind == 'stock_adjustment_out') {
-        change['expected_qty'] = (change['expected_qty'] as num? ?? localQty).toDouble() + qty;
-      }
       movements.add({
         'id': movementUuid, 'batch_id': batchUuid, 'kind': kind,
         'qty': qty, 'created_at': movement['created_at'],
