@@ -527,6 +527,31 @@ class CompleteSyncCoverageGuards(unittest.TestCase):
         ]:
             self.assertIn(call, start)
 
+    def test_batch_pull_restores_expiry_and_preserves_local_pending_edits(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        body = source.split("Future<Map<String, dynamic>> pullStockBatches", 1)[1].split(
+            "Future<Map<String, dynamic>> previewBatchPull", 1
+        )[0]
+        self.assertIn("'expiry_date': expiry", body)
+        self.assertIn("'buying_cost': cost", body)
+        self.assertIn("'selling_price': price", body)
+        self.assertIn("local['sync_status'] ?? 'local') != 'synced'", body)
+        self.assertIn("conflicts++", body)
+
+    def test_supplier_batch_edit_queues_metadata_and_audited_quantity_event(self):
+        source = (ROOT / "lib/database/database_helper.dart").read_text(encoding="utf-8")
+        body = source.split("Future<void> updateSupplierBatch", 1)[1].split(
+            "Future<int> addSupplier", 1
+        )[0]
+        self.assertIn("'buying_cost': buyingCost", body)
+        self.assertIn("'selling_price': sellingPrice", body)
+        self.assertIn("'expiry_date': cleanExpiry", body)
+        self.assertIn("_queueSyncRow(txn, 'batches', batchId)", body)
+        self.assertIn("'stock_adjustment_in'", source)
+        self.assertIn("'stock_adjustment_out'", source)
+        self.assertIn("_queueSyncRow(txn, 'stock_movements', movementId)", body)
+        self.assertIn("_queueSyncRow(txn, 'stock_adjustments', adjustmentId)", body)
+
     def test_full_sync_propagates_push_failures_and_pull_conflicts(self):
         source = (ROOT / "lib/services/cloud_sync_coordinator.dart").read_text(encoding="utf-8")
         full = source.split("Future<Map<String, dynamic>> fullSync", 1)[1].split(
