@@ -655,11 +655,11 @@ class AndroidOutboxSyncService {
               throw StateError('Batch Cloud ID သို့မဟုတ် ဝယ်ဈေး/ရောင်းဈေး မမှန်ပါ');
             }
             final parsedExpiry = expiryDate == null ? null : DateTime.tryParse(expiryDate);
-            if (expiryDate != null &&
-                (parsedExpiry == null ||
-                 parsedExpiry.year.toString().padLeft(4, '0') != expiryDate.split('-').first ||
-                 parsedExpiry.month.toString().padLeft(2, '0') != expiryDate.split('-').elementAtOrNull(1) ||
-                 parsedExpiry.day.toString().padLeft(2, '0') != expiryDate.split('-').elementAtOrNull(2))) {
+            final normalizedExpiry = parsedExpiry == null ? null :
+                '${parsedExpiry.year.toString().padLeft(4, '0')}-'
+                '${parsedExpiry.month.toString().padLeft(2, '0')}-'
+                '${parsedExpiry.day.toString().padLeft(2, '0')}';
+            if (expiryDate != null && normalizedExpiry != expiryDate) {
               throw StateError('Batch သက်တမ်းကုန်ရက် ပုံစံမမှန်ပါ');
             }
             final response = await client.rpc('update_pharmacy_batch_metadata', params: {
