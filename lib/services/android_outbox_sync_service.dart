@@ -645,16 +645,30 @@ class AndroidOutboxSyncService {
             }
             final row = Map<String, dynamic>.from(decoded);
             final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
+            final buyingCost = (row['buying_cost'] as num?)?.toDouble();
             final sellingPrice = (row['selling_price'] as num?)?.toDouble();
-            if (cloudId.isEmpty || sellingPrice == null ||
-                !sellingPrice.isFinite || sellingPrice < 0) {
-              throw StateError('Batch Cloud ID သို့မဟုတ် ရောင်းဈေး မမှန်ပါ');
+            final expiryRaw = (row['expiry_date'] ?? '').toString().trim();
+            final expiryDate = expiryRaw.isEmpty ? null : expiryRaw;
+            if (cloudId.isEmpty ||
+                buyingCost == null || !buyingCost.isFinite || buyingCost < 0 ||
+                sellingPrice == null || !sellingPrice.isFinite || sellingPrice < 0) {
+              throw StateError('Batch Cloud ID သို့မဟုတ် ဝယ်ဈေး/ရောင်းဈေး မမှန်ပါ');
             }
-            final response = await client.rpc('update_pharmacy_batch_selling_price', params: {
+            final parsedExpiry = expiryDate == null ? null : DateTime.tryParse(expiryDate);
+            if (expiryDate != null &&
+                (parsedExpiry == null ||
+                 parsedExpiry.year.toString().padLeft(4, '0') != expiryDate.split('-').first ||
+                 parsedExpiry.month.toString().padLeft(2, '0') != expiryDate.split('-').elementAtOrNull(1) ||
+                 parsedExpiry.day.toString().padLeft(2, '0') != expiryDate.split('-').elementAtOrNull(2))) {
+              throw StateError('Batch သက်တမ်းကုန်ရက် ပုံစံမမှန်ပါ');
+            }
+            final response = await client.rpc('update_pharmacy_batch_metadata', params: {
               'p_pharmacy_id': pharmacyId,
               'p_device_id': deviceId,
               'p_batch_id': cloudId,
+              'p_buying_cost': buyingCost,
               'p_selling_price': sellingPrice,
+              'p_expiry_date': expiryDate,
               'p_updated_at': _toUtcIso8601(row['sync_updated_at'] ?? row['created_at']),
             });
             final result = Map<String, dynamic>.from(response as Map);
