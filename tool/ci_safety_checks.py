@@ -483,5 +483,63 @@ class ReleasePipelineSafetyGuards(unittest.TestCase):
                 self.assertNotIn(fragment, source)
         self.assertIn('sqlite3.connect(":memory:")', source)
 
+
+class CompleteSyncCoverageGuards(unittest.TestCase):
+    def test_supplier_batch_metadata_push_includes_buying_selling_and_expiry(self):
+        source = (ROOT / "lib/services/android_outbox_sync_service.dart").read_text(encoding="utf-8")
+        batch = source.split("if (table == 'batches')", 1)[1].split("if (!_directTables.contains(table))", 1)[0]
+        self.assertIn("update_pharmacy_batch_metadata", batch)
+        self.assertIn("'p_buying_cost': buyingCost", batch)
+        self.assertIn("'p_selling_price': sellingPrice", batch)
+        self.assertIn("'p_expiry_date': expiryDate", batch)
+        self.assertIn("normalizedExpiry != expiryDate", batch)
+        self.assertNotIn("'p_qty'", batch)
+
+    def test_batch_metadata_rpc_never_changes_stock_quantity(self):
+        migration = next((ROOT / "supabase/migrations").glob("*_sync_supplier_batch_metadata.sql"))
+        source = migration.read_text(encoding="utf-8")
+        self.assertIn("update_pharmacy_batch_metadata", source)
+        self.assertIn("buying_cost = p_buying_cost", source)
+        self.assertIn("selling_price = p_selling_price", source)
+        self.assertIn("expiry_date = p_expiry_date", source)
+        self.assertIn("version = version + 1", source)
+        self.assertNotIn("qty =", source.lower())
+        self.assertIn("is_pharmacy_member", source)
+        self.assertIn("d.user_id = auth.uid()", source)
+
+    def test_outbox_routes_transaction_ledgers_through_atomic_rpcs(self):
+        source = (ROOT / "lib/services/android_outbox_sync_service.dart").read_text(encoding="utf-8")
+        self.assertIn("record_pharmacy_sale", source)
+        self.assertIn("record_pharmacy_purchase", source)
+        self.assertIn("record_pharmacy_stock_adjustment", source)
+        self.assertIn("if (table == 'sales' || table == 'purchase_headers')", source)
+        self.assertIn("if (table == 'batches')", source)
+        self.assertIn("attempts < 5", source)
+        self.assertIn("lastOutboxId", source)
+
+    def test_pull_coordinator_runs_catalogue_and_all_stock_ledgers(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        start = source.split("Future<Map<String, dynamic>> pullAllAvailableData", 1)[1]
+        for call in [
+            "pullCatalogue()", "pullProductBarcodes(", "pullStockBatches()",
+            "pullSales()", "pullPurchases()", "pullExpenses()",
+            "pullStockMovements()", "pullStockAdjustments()",
+        ]:
+            self.assertIn(call, start)
+
+    def test_full_sync_propagates_push_failures_and_pull_conflicts(self):
+        source = (ROOT / "lib/services/cloud_sync_coordinator.dart").read_text(encoding="utf-8")
+        full = source.split("Future<Map<String, dynamic>> fullSync", 1)[1].split(
+            "Future<Map<String, dynamic>> autoSync", 1
+        )[0]
+        self.assertIn("push['failed']", full)
+        self.assertIn("completed_with_issues", full)
+        auto = source.split("Future<Map<String, dynamic>> autoSync", 1)[1].split(
+            "Future<Map<String, dynamic>> _run", 1
+        )[0]
+        self.assertIn("before['status']", auto)
+        self.assertIn("after['status']", auto)
+        self.assertIn("push['failed']", auto)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
