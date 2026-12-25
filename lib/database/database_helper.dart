@@ -1094,14 +1094,12 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> suppliers([String query = '']) async {
     final db = await database;
-    // Build the directory from the supplier master AND historical stock /
-    // purchase records. This keeps imported suppliers visible even when an
-    // older database version did not populate the master table correctly.
+    // Search both supplier names and medicine names while retaining all
+    // historical supplier names found in stock and purchase records.
     return db.rawQuery("""
       WITH supplier_names AS (
         SELECT TRIM(name) AS name FROM suppliers
-          WHERE deleted_at IS NULL
-            AND name IS NOT NULL AND TRIM(name) <> ''
+          WHERE deleted_at IS NULL AND name IS NOT NULL AND TRIM(name) <> ''
         UNION
         SELECT TRIM(supplier) AS name FROM batches
           WHERE supplier IS NOT NULL AND TRIM(supplier) <> ''
@@ -1120,44 +1118,151 @@ class DatabaseHelper {
         COALESCE((
           SELECT SUM(ph.total) FROM purchase_headers ph
           WHERE LOWER(TRIM(COALESCE(ph.supplier, ''))) = LOWER(n.name)
-        ), 0) AS purchase_total
+        ), 0) AS purchase_total,
+        COALESCE((
+          SELECT GROUP_CONCAT(matched.product_name, ', ')
+          FROM (
+            SELECT DISTINCT p.name AS product_name
+            FROM batches mb
+            JOIN products p ON p.id = mb.product_id
+            WHERE mb.deleted_at IS NULL
+              AND LOWER(TRIM(COALESCE(mb.supplier, ''))) = LOWER(n.name)
+              AND p.deleted_at IS NULL
+              AND p.name LIKE ? COLLATE NOCASE
+            ORDER BY p.name COLLATE NOCASE
+          ) matched
+        ), '') AS matched_medicines
       FROM supplier_names n
       LEFT JOIN suppliers s ON LOWER(TRIM(s.name)) = LOWER(n.name)
       LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name) AND b.deleted_at IS NULL
       WHERE n.name LIKE ? COLLATE NOCASE
+        OR EXISTS (
+          SELECT 1 FROM batches mb
+          JOIN products p ON p.id = mb.product_id
+          WHERE mb.deleted_at IS NULL
+            AND LOWER(TRIM(COALESCE(mb.supplier, ''))) = LOWER(n.name)
+            AND p.deleted_at IS NULL
+            AND p.name LIKE ? COLLATE NOCASE
+        )
       GROUP BY n.name
       ORDER BY n.name COLLATE NOCASE
-    """, ['%$query%']);
+    """, ['%$query%', '%$query%', '%$query%']);
   }
 
   /// Medicines associated with a supplier in the imported Excel stock data.
   /// This is a stock/product list, not a historical purchase ledger.
-  Future<List<Map<String, Object?>>> supplierMedicines(String supplierName) async {
+  /// Medicines and stock totals for one supplier. Search is scoped to this supplier.
+  Future<List<Map<String, Object?>>> supplierMedicines(
+    String supplierName, {String search = ''}
+  ) async {
     final db = await database;
     return db.rawQuery("""
       SELECT p.id AS product_id, p.name AS product_name,
         COALESCE(SUM(b.qty), 0) AS stock_qty,
-        COALESCE((
-          SELECT bx.buying_cost FROM batches bx
-          WHERE bx.product_id = p.id AND bx.deleted_at IS NULL
-            AND LOWER(TRIM(COALESCE(bx.supplier, ''))) = LOWER(TRIM(?))
-          ORDER BY bx.created_at DESC, bx.id DESC LIMIT 1
-        ), 0) AS buying_cost,
-        COALESCE((
-          SELECT bx.selling_price FROM batches bx
-          WHERE bx.product_id = p.id
-            AND LOWER(TRIM(COALESCE(bx.supplier, ''))) = LOWER(TRIM(?))
-          ORDER BY bx.created_at DESC, bx.id DESC LIMIT 1
-        ), 0) AS selling_price,
-        MIN(NULLIF(b.expiry_date, '')) AS expiry_date,
         COUNT(DISTINCT b.id) AS batch_count
       FROM batches b
       INNER JOIN products p ON p.id = b.product_id
       WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL
         AND LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
+        AND p.name LIKE ? COLLATE NOCASE
       GROUP BY p.id, p.name
       ORDER BY p.name COLLATE NOCASE
-    """, [supplierName, supplierName, supplierName]);
+    """, [supplierName, '%$search%']);
+  }
+
+  /// Active batch rows for editing within a selected supplier/product pair.
+  Future<List<Map<String, Object?>>> supplierMedicineBatches(
+    String supplierName, int productId,
+  ) async {
+    final db = await database;
+    return db.rawQuery("""
+      SELECT b.id AS batch_id, b.product_id, p.name AS product_name,
+        b.qty, b.buying_cost, b.selling_price, b.expiry_date,
+        b.created_at, b.source_key
+      FROM batches b
+      JOIN products p ON p.id = b.product_id
+      WHERE b.product_id = ? AND b.deleted_at IS NULL
+        AND LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))
+      ORDER BY CASE WHEN b.expiry_date IS NULL OR b.expiry_date = '' THEN 1 ELSE 0 END,
+        b.expiry_date ASC, b.created_at DESC, b.id DESC
+    """, [productId, supplierName]);
+  }
+
+  /// Edit only the selected supplier batch. Quantity changes create the same
+  /// linked stock-adjustment movement records used by the existing Cloud RPC,
+  /// so the audit trail and cross-device sync remain atomic.
+  Future<void> updateSupplierBatch({
+    required String supplierName,
+    required int productId,
+    required int batchId,
+    required double qty,
+    required double buyingCost,
+    required double sellingPrice,
+    String? expiryDate,
+  }) async {
+    if (!qty.isFinite || qty < 0 ||
+        !buyingCost.isFinite || buyingCost < 0 ||
+        !sellingPrice.isFinite || sellingPrice < 0) {
+      throw Exception('အရေအတွက်နှင့် ဈေးနှုန်းများ မှန်ကန်စွာ ဖြည့်ပါ');
+    }
+    final cleanExpiry = expiryDate?.trim();
+    if (cleanExpiry != null && cleanExpiry.isNotEmpty) {
+      final parsed = DateTime.tryParse(cleanExpiry);
+      if (parsed == null ||
+          parsed.year < 2000 || parsed.year > 2100 ||
+          cleanExpiry != '${parsed.year.toString().padLeft(4, '0')}-${parsed.month.toString().padLeft(2, '0')}-${parsed.day.toString().padLeft(2, '0')}') {
+        throw Exception('သက်တမ်းကုန်ရက် ပုံစံမမှန်ပါ');
+      }
+    }
+    final db = await database;
+    await db.transaction((txn) async {
+      final batchRows = await txn.query(
+        'batches',
+        where: "id = ? AND product_id = ? AND deleted_at IS NULL AND LOWER(TRIM(COALESCE(supplier, ''))) = LOWER(TRIM(?))",
+        whereArgs: [batchId, productId, supplierName],
+        limit: 1,
+      );
+      if (batchRows.isEmpty) throw Exception('ဒီ Supplier ရဲ့ Stock Batch ကို မတွေ့ပါ');
+      final batch = batchRows.first;
+      final oldQty = (batch['qty'] as num?)?.toDouble() ?? 0;
+      final difference = qty - oldQty;
+      final now = DateTime.now().toUtc().toIso8601String();
+
+      await txn.update('batches', {
+        'qty': qty,
+        'buying_cost': buyingCost,
+        'selling_price': sellingPrice,
+        'expiry_date': cleanExpiry == null || cleanExpiry.isEmpty ? null : cleanExpiry,
+      }, where: 'id = ?', whereArgs: [batchId]);
+      await _queueSyncRow(txn, 'batches', batchId);
+
+      if (difference != 0) {
+        final totalRows = await txn.rawQuery(
+          "SELECT COALESCE(SUM(qty), 0) AS total FROM batches WHERE product_id = ? AND deleted_at IS NULL",
+          [productId],
+        );
+        final totalAfter = (totalRows.first['total'] as num?)?.toDouble() ?? 0;
+        final totalBefore = totalAfter - difference;
+        final adjustmentId = await txn.insert('stock_adjustments', {
+          'product_id': productId,
+          'system_qty': totalBefore,
+          'counted_qty': totalAfter,
+          'difference': difference,
+          'reason': 'Supplier batch ပြင်ဆင်မှု: $supplierName / Batch #$batchId',
+          'created_at': now,
+        });
+        final movementId = await txn.insert('stock_movements', {
+          'product_id': productId,
+          'batch_id': batchId,
+          'kind': difference > 0 ? 'stock_adjustment_in' : 'stock_adjustment_out',
+          'qty': difference.abs(),
+          'created_at': now,
+          'adjustment_id': adjustmentId,
+        });
+        await _queueSyncRow(txn, 'stock_movements', movementId);
+        await _queueSyncRow(txn, 'stock_adjustments', adjustmentId);
+      }
+    });
   }
 
   Future<int> addSupplier({required String name, String? phone, String? address, String? note}) async {

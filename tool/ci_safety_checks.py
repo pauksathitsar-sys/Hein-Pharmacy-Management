@@ -136,6 +136,57 @@ class StockAdjustmentConflictResolutionGuards(unittest.TestCase):
         self.assertIn("if (cloudUuidOwner.isNotEmpty) return null;", resolver)
 
 
+class SupplierBatchManagementGuards(unittest.TestCase):
+    def test_purchase_search_rebuilds_for_partial_query(self):
+        source = (ROOT / "lib/screens/operations_screen.dart").read_text(encoding="utf-8")
+        method = source.split("void _onMedicineSearchChanged", 1)[1].split(
+            "String _priceDifference", 1
+        )[0]
+        self.assertIn("Rebuild the filtered dropdown on every completed keystroke", method)
+        self.assertIn("setState(() {", method)
+        self.assertIn("productId = null;", method)
+
+    def test_supplier_medicine_list_is_searchable_and_batch_scoped(self):
+        source = (ROOT / "lib/screens/suppliers_screen.dart").read_text(encoding="utf-8")
+        self.assertIn("ဒီ Supplier ထဲက ဆေးအမည် ရှာရန်", source)
+        self.assertIn("_showSupplierMedicineBatches", source)
+        self.assertIn("_editSupplierBatch", source)
+        helper = (ROOT / "lib/database/database_helper.dart").read_text(encoding="utf-8")
+        self.assertIn("supplierMedicineBatches(", helper)
+        self.assertIn("LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(TRIM(?))", helper)
+        self.assertIn("updateSupplierBatch(", helper)
+
+    def test_supplier_batch_quantity_edit_uses_audited_stock_adjustment(self):
+        helper = (ROOT / "lib/database/database_helper.dart").read_text(encoding="utf-8")
+        method = helper.split("Future<void> updateSupplierBatch", 1)[1].split(
+            "Future<int> addSupplier", 1
+        )[0]
+        for fragment in [
+            "'stock_adjustment_in'",
+            "'stock_adjustment_out'",
+            "'adjustment_id': adjustmentId",
+            "_queueSyncRow(txn, 'batches', batchId)",
+            "_queueSyncRow(txn, 'stock_movements', movementId)",
+            "_queueSyncRow(txn, 'stock_adjustments', adjustmentId)",
+        ]:
+            self.assertIn(fragment, method)
+
+    def test_existing_cloud_batch_inbound_adjustment_uses_compare_and_set(self):
+        source = (ROOT / "lib/services/android_outbox_sync_service.dart").read_text(encoding="utf-8")
+        method = source.split("Future<Map<String, dynamic>> _syncStockAdjustment", 1)[1].split(
+            "Future<void> _markTransactionRowsSynced", 1
+        )[0]
+        self.assertIn(".from('batches')", method)
+        self.assertIn("final existsInCloud = cloudBatch != null;", method)
+        self.assertIn("localQty - qty", method)
+        self.assertIn("localQty + qty", method)
+
+    def test_standalone_stock_adjustment_menu_entry_is_removed(self):
+        source = (ROOT / "lib/main.dart").read_text(encoding="utf-8")
+        self.assertNotIn("_menuTile(t('Stock ချိန်ညှိရန်', 'Stock Adjustment')", source)
+        self.assertNotIn("route == 'Stock Adjustment'", source)
+
+
 class SourceSafetyGuards(unittest.TestCase):
     def test_sync_source_keeps_matching_and_fail_closed_guards(self):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
@@ -431,6 +482,89 @@ class ReleasePipelineSafetyGuards(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertNotIn(fragment, source)
         self.assertIn('sqlite3.connect(":memory:")', source)
+
+
+class CompleteSyncCoverageGuards(unittest.TestCase):
+    def test_supplier_batch_metadata_push_includes_buying_selling_and_expiry(self):
+        source = (ROOT / "lib/services/android_outbox_sync_service.dart").read_text(encoding="utf-8")
+        batch = source.split("if (table == 'batches')", 1)[1].split("if (!_directTables.contains(table))", 1)[0]
+        self.assertIn("update_pharmacy_batch_metadata", batch)
+        self.assertIn("'p_buying_cost': buyingCost", batch)
+        self.assertIn("'p_selling_price': sellingPrice", batch)
+        self.assertIn("'p_expiry_date': expiryDate", batch)
+        self.assertIn("normalizedExpiry != expiryDate", batch)
+        self.assertNotIn("'p_qty'", batch)
+
+    def test_batch_metadata_rpc_never_changes_stock_quantity(self):
+        migration = next((ROOT / "supabase/migrations").glob("*_sync_supplier_batch_metadata.sql"))
+        source = migration.read_text(encoding="utf-8")
+        self.assertIn("update_pharmacy_batch_metadata", source)
+        self.assertIn("buying_cost = p_buying_cost", source)
+        self.assertIn("selling_price = p_selling_price", source)
+        self.assertIn("expiry_date = p_expiry_date", source)
+        self.assertIn("version = version + 1", source)
+        self.assertNotIn("qty =", source.lower())
+        self.assertIn("is_pharmacy_member", source)
+        self.assertIn("d.user_id = auth.uid()", source)
+
+    def test_outbox_routes_transaction_ledgers_through_atomic_rpcs(self):
+        source = (ROOT / "lib/services/android_outbox_sync_service.dart").read_text(encoding="utf-8")
+        self.assertIn("record_pharmacy_sale", source)
+        self.assertIn("record_pharmacy_purchase", source)
+        self.assertIn("record_pharmacy_stock_adjustment", source)
+        self.assertIn("if (table == 'sales' || table == 'purchase_headers')", source)
+        self.assertIn("if (table == 'batches')", source)
+        self.assertIn("attempts < 5", source)
+        self.assertIn("lastOutboxId", source)
+
+    def test_pull_coordinator_runs_catalogue_and_all_stock_ledgers(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        start = source.split("Future<Map<String, dynamic>> pullAllAvailableData", 1)[1]
+        for call in [
+            "pullCatalogue()", "pullProductBarcodes(", "pullStockBatches()",
+            "pullSales()", "pullPurchases()", "pullExpenses()",
+            "pullStockMovements()", "pullStockAdjustments()",
+        ]:
+            self.assertIn(call, start)
+
+    def test_batch_pull_restores_expiry_and_preserves_local_pending_edits(self):
+        source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
+        body = source.split("Future<Map<String, dynamic>> pullStockBatches", 1)[1].split(
+            "Future<Map<String, dynamic>> previewBatchPull", 1
+        )[0]
+        self.assertIn("'expiry_date': expiry", body)
+        self.assertIn("'buying_cost': cost", body)
+        self.assertIn("'selling_price': price", body)
+        self.assertIn("local['sync_status'] ?? 'local') != 'synced'", body)
+        self.assertIn("conflicts++", body)
+
+    def test_supplier_batch_edit_queues_metadata_and_audited_quantity_event(self):
+        source = (ROOT / "lib/database/database_helper.dart").read_text(encoding="utf-8")
+        body = source.split("Future<void> updateSupplierBatch", 1)[1].split(
+            "Future<int> addSupplier", 1
+        )[0]
+        self.assertIn("'buying_cost': buyingCost", body)
+        self.assertIn("'selling_price': sellingPrice", body)
+        self.assertIn("'expiry_date': cleanExpiry", body)
+        self.assertIn("_queueSyncRow(txn, 'batches', batchId)", body)
+        self.assertIn("'stock_adjustment_in'", source)
+        self.assertIn("'stock_adjustment_out'", source)
+        self.assertIn("_queueSyncRow(txn, 'stock_movements', movementId)", body)
+        self.assertIn("_queueSyncRow(txn, 'stock_adjustments', adjustmentId)", body)
+
+    def test_full_sync_propagates_push_failures_and_pull_conflicts(self):
+        source = (ROOT / "lib/services/cloud_sync_coordinator.dart").read_text(encoding="utf-8")
+        full = source.split("Future<Map<String, dynamic>> fullSync", 1)[1].split(
+            "Future<Map<String, dynamic>> autoSync", 1
+        )[0]
+        self.assertIn("push['failed']", full)
+        self.assertIn("completed_with_issues", full)
+        auto = source.split("Future<Map<String, dynamic>> autoSync", 1)[1].split(
+            "Future<Map<String, dynamic>> _run", 1
+        )[0]
+        self.assertIn("before['status']", auto)
+        self.assertIn("after['status']", auto)
+        self.assertIn("push['failed']", auto)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

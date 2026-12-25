@@ -9,7 +9,6 @@ import 'database/database_helper.dart';
 import 'screens/operations_screen.dart';
 import 'screens/suppliers_screen.dart';
 import 'screens/backup_screen.dart';
-import 'screens/stock_adjustment_screen.dart';
 import 'screens/cloud_setup_screen.dart';
 import 'screens/cloud_sync_status_screen.dart';
 import 'screens/cloud_mismatch_repair_screen.dart';
@@ -174,9 +173,7 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                 ? const SuppliersScreen()
                 : route == 'Backup'
                     ? const BackupScreen()
-                    : route == 'Stock Adjustment'
-                        ? const StockAdjustmentScreen()
-                        : route == 'Data Mismatch Repair'
+                    : route == 'Data Mismatch Repair'
                             ? const CloudMismatchRepairScreen()
                             : route == 'Cloud Sync'
                                 ? const CloudSyncStatusScreen()
@@ -275,7 +272,6 @@ class _PharmacyHomeState extends State<PharmacyHome> {
                   _menuTile(t('အစီရင်ခံစာ', 'Reports'), Icons.query_stats_rounded, 'Reports'),
                   _menuTile(t('အသုံးစရိတ်', 'Expenses'), Icons.account_balance_wallet_outlined, 'Expenses'),
                   _menuTile(t('ကုန်ပေးသွင်းသူ', 'Suppliers'), Icons.local_shipping_outlined, 'Suppliers'),
-                  _menuTile(t('Stock ချိန်ညှိရန်', 'Stock Adjustment'), Icons.tune, 'Stock Adjustment'),
                   _menuTile(t('Data မကိုက်ညီမှု ပြင်ရန်', 'Repair Data Mismatch'), Icons.rule_folder_outlined, 'Data Mismatch Repair'),
                   _menuTile(t('Backup / Restore', 'Backup / Restore'), Icons.backup_outlined, 'Backup'),
                   _menuTile(t('Cloud Sync', 'Cloud Sync'), Icons.cloud_sync_outlined, 'Cloud Sync'),

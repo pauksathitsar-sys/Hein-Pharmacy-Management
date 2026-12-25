@@ -295,19 +295,39 @@ class AndroidOutboxSyncService {
       if (qty == null || qty <= 0 || localQty == null || localQty < 0) {
         throw StateError('Adjustment Movement Qty မမှန်ပါ');
       }
-      final change = batchChanges.putIfAbsent(batchUuid, () => {
+      // An inbound adjustment can either create a genuinely new batch
+      // (the original stock-count flow) or increase an existing batch
+      // (supplier batch editing). Ask Cloud which case applies so the RPC
+      // inserts only new batches and compare-and-sets existing ones.
+      final cloudBatch = await client
+          .from('batches')
+          .select('id')
+          .eq('id', batchUuid)
+          .eq('pharmacy_id', pharmacyId)
+          .maybeSingle();
+      final existsInCloud = cloudBatch != null;
+      double? expectedQty;
+      if (existsInCloud) {
+        expectedQty = kind == 'stock_adjustment_in'
+            ? localQty - qty
+            : localQty + qty;
+        if (expectedQty < 0) {
+          throw StateError('Cloud Batch မူလအရေအတွက် မမှန်ပါ');
+        }
+      } else if (kind == 'stock_adjustment_out') {
+        throw StateError('လျော့ချမည့် Cloud Batch မတွေ့ပါ');
+      }
+
+      batchChanges.putIfAbsent(batchUuid, () => {
         'id': batchUuid,
         'new_qty': localQty,
-        'expected_qty': kind == 'stock_adjustment_in' ? null : localQty,
+        'expected_qty': expectedQty,
         'buying_cost': batch['buying_cost'] ?? 0,
         'selling_price': batch['selling_price'] ?? 0,
         'expiry_date': batch['expiry_date'],
         'supplier_name': batch['supplier'],
         'source_key': batch['source_key'],
       });
-      if (kind == 'stock_adjustment_out') {
-        change['expected_qty'] = (change['expected_qty'] as num? ?? localQty).toDouble() + qty;
-      }
       movements.add({
         'id': movementUuid, 'batch_id': batchUuid, 'kind': kind,
         'qty': qty, 'created_at': movement['created_at'],
@@ -625,16 +645,30 @@ class AndroidOutboxSyncService {
             }
             final row = Map<String, dynamic>.from(decoded);
             final cloudId = (row['cloud_uuid'] ?? entry['entity_uuid'] ?? '').toString();
+            final buyingCost = (row['buying_cost'] as num?)?.toDouble();
             final sellingPrice = (row['selling_price'] as num?)?.toDouble();
-            if (cloudId.isEmpty || sellingPrice == null ||
-                !sellingPrice.isFinite || sellingPrice < 0) {
-              throw StateError('Batch Cloud ID သို့မဟုတ် ရောင်းဈေး မမှန်ပါ');
+            final expiryRaw = (row['expiry_date'] ?? '').toString().trim();
+            final expiryDate = expiryRaw.isEmpty ? null : expiryRaw;
+            if (cloudId.isEmpty ||
+                buyingCost == null || !buyingCost.isFinite || buyingCost < 0 ||
+                sellingPrice == null || !sellingPrice.isFinite || sellingPrice < 0) {
+              throw StateError('Batch Cloud ID သို့မဟုတ် ဝယ်ဈေး/ရောင်းဈေး မမှန်ပါ');
             }
-            final response = await client.rpc('update_pharmacy_batch_selling_price', params: {
+            final parsedExpiry = expiryDate == null ? null : DateTime.tryParse(expiryDate);
+            final normalizedExpiry = parsedExpiry == null ? null :
+                '${parsedExpiry.year.toString().padLeft(4, '0')}-'
+                '${parsedExpiry.month.toString().padLeft(2, '0')}-'
+                '${parsedExpiry.day.toString().padLeft(2, '0')}';
+            if (expiryDate != null && normalizedExpiry != expiryDate) {
+              throw StateError('Batch သက်တမ်းကုန်ရက် ပုံစံမမှန်ပါ');
+            }
+            final response = await client.rpc('update_pharmacy_batch_metadata', params: {
               'p_pharmacy_id': pharmacyId,
               'p_device_id': deviceId,
               'p_batch_id': cloudId,
+              'p_buying_cost': buyingCost,
               'p_selling_price': sellingPrice,
+              'p_expiry_date': expiryDate,
               'p_updated_at': _toUtcIso8601(row['sync_updated_at'] ?? row['created_at']),
             });
             final result = Map<String, dynamic>.from(response as Map);
