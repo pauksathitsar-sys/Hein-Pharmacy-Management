@@ -1094,14 +1094,12 @@ class DatabaseHelper {
 
   Future<List<Map<String, Object?>>> suppliers([String query = '']) async {
     final db = await database;
-    // Build the directory from the supplier master AND historical stock /
-    // purchase records. This keeps imported suppliers visible even when an
-    // older database version did not populate the master table correctly.
+    // Search both supplier names and medicine names while retaining all
+    // historical supplier names found in stock and purchase records.
     return db.rawQuery("""
       WITH supplier_names AS (
         SELECT TRIM(name) AS name FROM suppliers
-          WHERE deleted_at IS NULL
-            AND name IS NOT NULL AND TRIM(name) <> ''
+          WHERE deleted_at IS NULL AND name IS NOT NULL AND TRIM(name) <> ''
         UNION
         SELECT TRIM(supplier) AS name FROM batches
           WHERE supplier IS NOT NULL AND TRIM(supplier) <> ''
@@ -1120,14 +1118,35 @@ class DatabaseHelper {
         COALESCE((
           SELECT SUM(ph.total) FROM purchase_headers ph
           WHERE LOWER(TRIM(COALESCE(ph.supplier, ''))) = LOWER(n.name)
-        ), 0) AS purchase_total
+        ), 0) AS purchase_total,
+        COALESCE((
+          SELECT GROUP_CONCAT(matched.product_name, ', ')
+          FROM (
+            SELECT DISTINCT p.name AS product_name
+            FROM batches mb
+            JOIN products p ON p.id = mb.product_id
+            WHERE mb.deleted_at IS NULL
+              AND LOWER(TRIM(COALESCE(mb.supplier, ''))) = LOWER(n.name)
+              AND p.deleted_at IS NULL
+              AND p.name LIKE ? COLLATE NOCASE
+            ORDER BY p.name COLLATE NOCASE
+          ) matched
+        ), '') AS matched_medicines
       FROM supplier_names n
       LEFT JOIN suppliers s ON LOWER(TRIM(s.name)) = LOWER(n.name)
       LEFT JOIN batches b ON LOWER(TRIM(COALESCE(b.supplier, ''))) = LOWER(n.name) AND b.deleted_at IS NULL
       WHERE n.name LIKE ? COLLATE NOCASE
+        OR EXISTS (
+          SELECT 1 FROM batches mb
+          JOIN products p ON p.id = mb.product_id
+          WHERE mb.deleted_at IS NULL
+            AND LOWER(TRIM(COALESCE(mb.supplier, ''))) = LOWER(n.name)
+            AND p.deleted_at IS NULL
+            AND p.name LIKE ? COLLATE NOCASE
+        )
       GROUP BY n.name
       ORDER BY n.name COLLATE NOCASE
-    """, ['%$query%']);
+    """, ['%$query%', '%$query%', '%$query%']);
   }
 
   /// Medicines associated with a supplier in the imported Excel stock data.
