@@ -407,7 +407,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       Padding(padding: const EdgeInsets.all(12), child: TextField(
         controller: search,
         onChanged: (_) => setState(refresh),
-        decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Supplier အမည်ရှာရန်', border: OutlineInputBorder()),
+        decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Supplier သို့မဟုတ် ဆေးအမည် ရှာရန်', helperText: 'ဆေးအမည်ဖြင့် ရှာလျှင် သက်ဆိုင်ရာ Supplier အချက်အလက်များပါ ပြပါမည်', border: OutlineInputBorder()),
       )),
       Expanded(child: FutureBuilder<List<Map<String, Object?>>>(
         future: loading,
@@ -428,6 +428,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                 if (phone.isNotEmpty) phone,
                 if (address.isNotEmpty) address,
                 'Stock Batch: ${row['batch_count']} ခု  •  လက်ကျန်: ${row['stock_qty']}',
+                if ((row['matched_medicines'] ?? '').toString().isNotEmpty)
+                  'ကိုက်ညီသောဆေး: ${row['matched_medicines']}',
                 'ဝယ်ယူမှုစုစုပေါင်း: ${(row['purchase_total'] as num? ?? 0).toStringAsFixed(0)} MMK',
               ].join('\n')),
               isThreeLine: true,
