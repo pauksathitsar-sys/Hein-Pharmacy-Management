@@ -100,6 +100,22 @@ class SaleMovementMatchingTests(unittest.TestCase):
         self.assertEqual(self.mapping_for_sale(1, 7), [])
 
 
+class StockAdjustmentLockContentionGuards(unittest.TestCase):
+    def test_cloud_lock_contention_is_retryable_not_a_conflict(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("result['status'] == 'busy'", source)
+        self.assertIn("'status': 'pending'", source)
+        self.assertIn("'busy': busy", source)
+        self.assertIn("result['status'] == 'accepted'", source)
+
+    def test_lock_migration_uses_nonblocking_advisory_lock(self):
+        migration = ROOT / "supabase/migrations/202612310001_nonblocking_stock_adjustment_lock.sql"
+        source = migration.read_text(encoding="utf-8")
+        self.assertIn("pg_try_advisory_xact_lock", source)
+        self.assertIn("'status', 'busy'", source)
+        self.assertNotIn("pg_advisory_xact_lock(", source)
+
+
 class StockAdjustmentConflictResolutionGuards(unittest.TestCase):
     def test_recovered_adjustment_conflicts_resolve_only_after_verified_local_match(self):
         source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
