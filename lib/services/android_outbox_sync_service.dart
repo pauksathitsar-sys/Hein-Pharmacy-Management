@@ -401,6 +401,7 @@ class AndroidOutboxSyncService {
     var sent = 0;
     var failed = 0;
     var deferred = 0;
+    var busy = 0;
     try {
       final client = Supabase.instance.client;
       final user = client.auth.currentUser;
@@ -578,6 +579,14 @@ class AndroidOutboxSyncService {
             );
             if (result['status'] == 'accepted') {
               sent++;
+            } else if (result['status'] == 'busy') {
+              // Another device is currently processing this same operation.
+              // Leave it retryable; lock contention is not a data conflict.
+              busy++;
+              await db.update('sync_outbox', {
+                'status': 'pending',
+                'last_error': null,
+              }, where: 'id = ?', whereArgs: [outboxId]);
             } else {
               failed++;
               await db.update('sync_outbox', {
@@ -854,10 +863,11 @@ class AndroidOutboxSyncService {
       }
 
       return {
-        'status': 'completed',
+        'status': busy > 0 ? 'completed_with_issues' : 'completed',
         'sent': sent,
         'failed': failed,
         'deferred': deferred,
+        'busy': busy,
         'checked': checked,
       };
     } finally {
