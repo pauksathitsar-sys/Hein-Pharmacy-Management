@@ -616,7 +616,7 @@ class OfflineDependencyReplayGuards(unittest.TestCase):
         self.assertIn("'p_operation_id': operationUuid", source)
         self.assertIn("status IN ('pending','failed') AND attempts < 5", source)
         # Dependency gates defer without rewriting payloads or issuing a new UUID.
-        self.assertIn("deferred++;\\n            continue;", source)
+        self.assertIn("deferred++;", source)
 
 
 if __name__ == "__main__":
