@@ -590,5 +590,34 @@ class CompleteSyncCoverageGuards(unittest.TestCase):
         self.assertIn("after['status']", auto)
         self.assertIn("push['failed']", auto)
 
+
+class OfflineDependencyReplayGuards(unittest.TestCase):
+    def test_later_stock_operations_wait_for_earlier_unresolved_product_operations(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("_hasEarlierUnresolvedStockOperation", source)
+        self.assertIn("pending.id < ?", source)
+        self.assertIn("pending.status IN ('pending', 'failed', 'conflict', 'in_progress')", source)
+        self.assertIn("pending.entity_type = 'purchase_headers'", source)
+        self.assertIn("pending.entity_type = 'sales'", source)
+        self.assertIn("pending.entity_type = 'stock_adjustments'", source)
+        self.assertIn("if (await _hasEarlierUnresolvedStockOperation(", source)
+
+    def test_batch_metadata_waits_for_purchase_that_creates_its_batch(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("_hasUnresolvedPurchaseForBatch", source)
+        self.assertIn("JOIN purchase_items pi ON pi.purchase_id = ph.id", source)
+        self.assertIn("pending.entity_uuid = ph.cloud_uuid", source)
+        self.assertIn("await _hasUnresolvedPurchaseForBatch(db, localBatchId)", source)
+
+    def test_dependency_deferral_preserves_operation_identity_and_payload(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("'p_operation_id': purchaseUuid", source)
+        self.assertIn("'p_operation_id': saleUuid", source)
+        self.assertIn("'p_operation_id': operationUuid", source)
+        self.assertIn("status IN ('pending','failed') AND attempts < 5", source)
+        # Dependency gates defer without rewriting payloads or issuing a new UUID.
+        self.assertIn("deferred++;\\n            continue;", source)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
