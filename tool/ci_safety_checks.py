@@ -114,7 +114,7 @@ class StockAdjustmentEventTimeQuantityTests(unittest.TestCase):
             );
         """)
         self.db.executemany("INSERT INTO batches VALUES (?, ?, ?, ?)", [
-            (1, 7, 85.0, None), (2, 7, 20.0, None), (3, 8, 999.0, None),
+            (1, 7, 85.0, None), (2, 7, 23.0, None), (3, 8, 999.0, None),
         ])
         self.db.executemany("INSERT INTO stock_movements VALUES (?, ?, ?, ?)", [
             (11, 7, "stock_adjustment_out", 10.0),
