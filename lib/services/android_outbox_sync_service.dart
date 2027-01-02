@@ -282,8 +282,47 @@ class AndroidOutboxSyncService {
         whereArgs: [adjustment['id'], adjustment['product_id'],
           'stock_adjustment_in', 'stock_adjustment_out'],
         orderBy: 'id ASC');
-    if (movementRows.isEmpty) {
-      throw StateError('Adjustment နှင့်သက်ဆိုင်သော Stock Movement မတွေ့ပါ');
+    // The stored system_qty is the correct event-time value, but later
+    // sales, purchases, and adjustments may have changed today's batch totals.
+    // Rewind every product movement from this adjustment onward to recover
+    // the product-wide quantity immediately before this adjustment.
+    var systemQty = (adjustment['system_qty'] as num?)?.toDouble();
+    if (systemQty == null || !systemQty.isFinite || systemQty < 0) {
+      throw StateError('Adjustment မူလ System Qty မမှန်ပါ');
+    }
+    if (movementRows.isNotEmpty) {
+      final firstMovementId = (movementRows.first['id'] as num?)?.toInt();
+      if (firstMovementId == null) {
+        throw StateError('Adjustment Movement ID မမှန်ပါ');
+      }
+      final productSnapshotRows = await db.rawQuery('''
+        SELECT
+          COALESCE((
+            SELECT SUM(b.qty) FROM batches b
+            WHERE b.product_id = ? AND b.deleted_at IS NULL
+          ), 0) + COALESCE(SUM(CASE sm.kind
+            WHEN 'sale_out' THEN sm.qty
+            WHEN 'stock_adjustment_out' THEN sm.qty
+            WHEN 'purchase_in' THEN -sm.qty
+            WHEN 'stock_adjustment_in' THEN -sm.qty
+            ELSE 0
+          END), 0) AS adjustment_system_qty,
+          COALESCE(SUM(CASE WHEN sm.kind NOT IN (
+            'sale_out', 'stock_adjustment_out',
+            'purchase_in', 'stock_adjustment_in'
+          ) THEN 1 ELSE 0 END), 0) AS unsupported_count
+        FROM stock_movements sm
+        WHERE sm.product_id = ? AND sm.id >= ?
+      ''', [adjustment['product_id'], adjustment['product_id'], firstMovementId]);
+      if (productSnapshotRows.isEmpty ||
+          ((productSnapshotRows.first['unsupported_count'] as num?)?.toInt() ?? 0) > 0 ||
+          productSnapshotRows.first['adjustment_system_qty'] == null) {
+        throw StateError('Adjustment အချိန် Product လက်ကျန်ကို Movement History မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
+      }
+      systemQty = (productSnapshotRows.first['adjustment_system_qty'] as num).toDouble();
+      if (!systemQty.isFinite || systemQty < 0) {
+        throw StateError('Adjustment အချိန် Product System Qty မမှန်ပါ');
+      }
     }
     final batchChanges = <String, Map<String, dynamic>>{};
     final movements = <Map<String, dynamic>>[];
@@ -391,7 +430,7 @@ class AndroidOutboxSyncService {
       'p_device_id': deviceId,
       'p_adjustment': {
         'id': adjustmentUuid, 'product_id': productUuid,
-        'system_qty': adjustment['system_qty'],
+        'system_qty': systemQty,
         'counted_qty': adjustment['counted_qty'],
         'difference': adjustment['difference'],
         'reason': adjustment['reason'],
