@@ -135,12 +135,24 @@ class AndroidOutboxSyncService {
       final unitCost = (row['unit_cost'] as num?)?.toDouble();
       final remainingQty = (saleRemainingQty as num?)?.toDouble();
       final itemQuantity = (row['qty'] as num?)?.toDouble();
-      if (unitPrice == null || unitCost == null || remainingQty == null ||
-          itemQuantity == null || !unitPrice.isFinite || !unitCost.isFinite ||
-          !remainingQty.isFinite || !itemQuantity.isFinite ||
-          unitPrice < 0 || unitCost < 0 || remainingQty < 0 ||
-          itemQuantity <= 0) {
-        throw StateError('Sale Item ဈေးနှုန်း/အရေအတွက် မမှန်ပါ။ Receipt ကို မပို့သေးပါ');
+      final invalidFields = <String>[];
+      if (unitPrice == null || !unitPrice.isFinite || unitPrice < 0) {
+        invalidFields.add('unit_price');
+      }
+      if (unitCost == null || !unitCost.isFinite || unitCost < 0) {
+        invalidFields.add('unit_cost');
+      }
+      if (remainingQty == null || !remainingQty.isFinite || remainingQty < 0) {
+        invalidFields.add('remaining_qty');
+      }
+      if (itemQuantity == null || !itemQuantity.isFinite || itemQuantity <= 0) {
+        invalidFields.add('qty');
+      }
+      if (invalidFields.isNotEmpty) {
+        throw StateError(
+          'invalid_sale_item_local_validation: item_uuid=$itemUuid, '
+          'invalid_fields=${invalidFields.join(',')}. Receipt ကို မပို့သေးပါ',
+        );
       }
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
