@@ -693,7 +693,7 @@ class AndroidOutboxSyncService {
           'sync_outbox',
           {
             'status': 'pending',
-            'attempts': 0,
+            'attempts': 4,
             'last_error': 'Rechecking invalid_sale_item with current local validation',
           },
           where: "id = ? AND status = 'failed'",
@@ -719,7 +719,7 @@ class AndroidOutboxSyncService {
           'sync_outbox',
           {
             'status': 'pending',
-            'attempts': 0,
+            'attempts': 4,
             'last_error': 'Retrying same idempotent stock-adjustment operation after 504',
           },
           where: "id = ? AND status = 'failed'",
