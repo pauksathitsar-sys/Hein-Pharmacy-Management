@@ -292,9 +292,47 @@ class AndroidOutboxSyncService {
       final kind = (movement['kind'] ?? '').toString();
       final qty = (movement['qty'] as num?)?.toDouble();
       final localQty = (batch['qty'] as num?)?.toDouble();
-      if (qty == null || qty <= 0 || localQty == null || localQty < 0) {
+      final movementLocalId = (movement['id'] as num?)?.toInt();
+      if (qty == null || qty <= 0 || localQty == null || localQty < 0 ||
+          movementLocalId == null) {
         throw StateError('Adjustment Movement Qty မမှန်ပါ');
       }
+
+      // The batch row contains today's quantity, which may include sales,
+      // purchases, or later stock adjustments performed after this event.
+      // Rewind later movements to reconstruct the quantity immediately after
+      // this adjustment; never send a future stock snapshot with an older
+      // adjustment operation.
+      final snapshotRows = await db.rawQuery('''
+        SELECT
+          b.qty + COALESCE(SUM(CASE sm.kind
+            WHEN 'sale_out' THEN sm.qty
+            WHEN 'stock_adjustment_out' THEN sm.qty
+            WHEN 'purchase_in' THEN -sm.qty
+            WHEN 'stock_adjustment_in' THEN -sm.qty
+            ELSE 0
+          END), 0) AS adjustment_time_qty,
+          COALESCE(SUM(CASE WHEN sm.kind NOT IN (
+            'sale_out', 'stock_adjustment_out',
+            'purchase_in', 'stock_adjustment_in'
+          ) THEN 1 ELSE 0 END), 0) AS unsupported_count
+        FROM batches b
+        LEFT JOIN stock_movements sm
+          ON sm.batch_id = b.id AND sm.id > ?
+        WHERE b.id = ?
+        GROUP BY b.id, b.qty
+      ''', [movementLocalId, batchId]);
+      if (snapshotRows.isEmpty ||
+          ((snapshotRows.first['unsupported_count'] as num?)?.toInt() ?? 0) > 0 ||
+          snapshotRows.first['adjustment_time_qty'] == null) {
+        throw StateError('Adjustment အချိန် Batch လက်ကျန်ကို Movement History မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
+      }
+      final adjustmentTimeQty =
+          (snapshotRows.first['adjustment_time_qty'] as num).toDouble();
+      if (!adjustmentTimeQty.isFinite || adjustmentTimeQty < 0) {
+        throw StateError('Adjustment အချိန် Batch လက်ကျန် မမှန်ပါ');
+      }
+
       // An inbound adjustment can either create a genuinely new batch
       // (the original stock-count flow) or increase an existing batch
       // (supplier batch editing). Ask Cloud which case applies so the RPC
@@ -309,8 +347,8 @@ class AndroidOutboxSyncService {
       double? expectedQty;
       if (existsInCloud) {
         expectedQty = kind == 'stock_adjustment_in'
-            ? localQty - qty
-            : localQty + qty;
+            ? adjustmentTimeQty - qty
+            : adjustmentTimeQty + qty;
         if (expectedQty < 0) {
           throw StateError('Cloud Batch မူလအရေအတွက် မမှန်ပါ');
         }
@@ -320,7 +358,7 @@ class AndroidOutboxSyncService {
 
       batchChanges.putIfAbsent(batchUuid, () => {
         'id': batchUuid,
-        'new_qty': localQty,
+        'new_qty': adjustmentTimeQty,
         'expected_qty': expectedQty,
         'buying_cost': batch['buying_cost'] ?? 0,
         'selling_price': batch['selling_price'] ?? 0,
