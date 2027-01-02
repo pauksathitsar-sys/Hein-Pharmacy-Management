@@ -469,6 +469,34 @@ class AndroidOutboxSyncService {
         }
       }
 
+      // Batch metadata can be queued before the purchase/adjustment RPC
+      // creates that batch in Cloud. Retry only this known ordering conflict;
+      // keep the local conflict-history row for audit and resolve it only
+      // after the same metadata operation is accepted.
+      final retryableBatches = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error'],
+        where: "entity_type = ? AND status = ?",
+        whereArgs: ['batches', 'conflict'],
+      );
+      for (final conflict in retryableBatches) {
+        final rawError = (conflict['last_error'] ?? '').toString();
+        try {
+          final decoded = jsonDecode(rawError);
+          if (decoded is Map &&
+              decoded['reason'] == 'batch_not_found_or_deleted') {
+            await db.update(
+              'sync_outbox',
+              {'status': 'pending', 'last_error': null},
+              where: "id = ? AND status = 'conflict'",
+              whereArgs: [conflict['id']],
+            );
+          }
+        } on FormatException {
+          // Unknown or malformed conflict payloads must remain untouched.
+        }
+      }
+
       // Process the complete eligible queue in bounded pages. Advancing by
       // the immutable local outbox ID prevents deferred rows from being
       // selected repeatedly and avoids silently leaving rows beyond page 1.
@@ -682,21 +710,32 @@ class AndroidOutboxSyncService {
             });
             final result = Map<String, dynamic>.from(response as Map);
             if (result['status'] != 'accepted') {
-              failed++;
-              await db.transaction((txn) async {
-                await txn.update('sync_outbox', {
-                  'status': 'conflict', 'last_error': jsonEncode(result),
+              if (result['reason'] == 'batch_not_found_or_deleted') {
+                // A purchase/stock-adjustment operation later in this same
+                // queue may create the batch. Defer this metadata update
+                // instead of turning a temporary ordering condition into a
+                // permanent conflict.
+                deferred++;
+                await db.update('sync_outbox', {
+                  'status': 'pending', 'last_error': null,
                 }, where: 'id = ?', whereArgs: [outboxId]);
-                await txn.insert('sync_conflicts', {
-                  'operation_uuid': entry['operation_uuid'],
-                  'entity_type': 'batches',
-                  'entity_uuid': cloudId,
-                  'local_payload': entry['payload'],
-                  'server_payload': jsonEncode(result),
-                  'reason': (result['reason'] ?? 'Batch selling price conflict').toString(),
-                  'created_at': DateTime.now().toUtc().toIso8601String(),
-                }, conflictAlgorithm: ConflictAlgorithm.ignore);
-              });
+              } else {
+                failed++;
+                await db.transaction((txn) async {
+                  await txn.update('sync_outbox', {
+                    'status': 'conflict', 'last_error': jsonEncode(result),
+                  }, where: 'id = ?', whereArgs: [outboxId]);
+                  await txn.insert('sync_conflicts', {
+                    'operation_uuid': entry['operation_uuid'],
+                    'entity_type': 'batches',
+                    'entity_uuid': cloudId,
+                    'local_payload': entry['payload'],
+                    'server_payload': jsonEncode(result),
+                    'reason': (result['reason'] ?? 'Batch selling price conflict').toString(),
+                    'created_at': DateTime.now().toUtc().toIso8601String(),
+                  }, conflictAlgorithm: ConflictAlgorithm.ignore);
+                });
+              }
             } else {
               await db.transaction((txn) async {
                 await txn.update('sync_outbox', {
@@ -704,6 +743,10 @@ class AndroidOutboxSyncService {
                 }, where: 'id = ?', whereArgs: [outboxId]);
                 await txn.update('batches', {'sync_status': 'synced'},
                     where: 'cloud_uuid = ?', whereArgs: [cloudId]);
+                await txn.update('sync_conflicts', {
+                  'resolved_at': DateTime.now().toUtc().toIso8601String(),
+                }, where: 'operation_uuid = ? AND resolved_at IS NULL',
+                    whereArgs: [entry['operation_uuid']]);
               });
               sent++;
             }
