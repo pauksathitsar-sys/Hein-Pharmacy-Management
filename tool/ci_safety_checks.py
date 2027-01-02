@@ -730,5 +730,28 @@ class OfflineDependencyReplayGuards(unittest.TestCase):
         self.assertIn("unsupported_count", adjustment)
 
 
+class FailedOutboxRecoveryGuards(unittest.TestCase):
+    def test_invalid_sale_item_is_rechecked_by_current_preflight_with_same_uuid(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("retryableInvalidSales", source)
+        self.assertIn("%invalid_sale_item%", source)
+        self.assertIn("'attempts': 0", source)
+        self.assertIn("Rechecking invalid_sale_item with current local validation", source)
+
+    def test_504_stock_adjustment_retry_preserves_idempotent_operation(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("retryableAdjustmentTimeouts", source)
+        self.assertIn("%upstream request timeout%", source)
+        self.assertIn("%Gateway Timeout%", source)
+        self.assertIn("Retrying same idempotent stock-adjustment operation after 504", source)
+        self.assertIn("'p_operation_id': operationUuid", source)
+
+    def test_negative_reconstructed_batch_qty_reports_event_time_inputs(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("calculated_original_qty=$expectedQty", source)
+        self.assertIn("event_time_qty=$adjustmentTimeQty", source)
+        self.assertIn("adjustment_qty=$qty", source)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
