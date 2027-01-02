@@ -64,6 +64,9 @@ class AndroidOutboxSyncService {
     final movementIndexes = <int, int>{};
     final items = <Map<String, dynamic>>[];
     final related = <Map<String, String>>[];
+    final seenItemUuids = <String>{};
+    final seenMovementUuids = <String>{};
+    final seenBatchUuids = <String>{};
     for (final row in rows) {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
@@ -96,11 +99,32 @@ class AndroidOutboxSyncService {
       final movementLocalId = (movement?['id'] as num?)?.toInt();
       final movementQty = (movement?['qty'] as num?)?.toDouble();
       final itemQty = (row['qty'] as num?)?.toDouble();
-      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
-          movementUuid.isEmpty || movementLocalId == null ||
-          movementQty == null || itemQty == null ||
-          (movementQty - itemQty).abs() > 0.0005) {
-        throw StateError('Sale Item နှင့် Stock Movement ကို မှန်ကန်စွာ မချိတ်ဆက်နိုင်ပါ။ Sync ကို ရပ်ထားပါ');
+      final linkErrors = <String>[];
+      if (productUuid.isEmpty) linkErrors.add('product_id');
+      if (batchUuid.isEmpty) linkErrors.add('batch_id');
+      if (itemUuid.isEmpty) linkErrors.add('id');
+      if (movementUuid.isEmpty || movementLocalId == null) {
+        linkErrors.add('movement_id');
+      }
+      if (movementQty == null || itemQty == null ||
+          (movementQty != null && itemQty != null &&
+           (movementQty - itemQty).abs() > 0.0005)) {
+        linkErrors.add('movement_qty_link');
+      }
+      if (itemUuid.isNotEmpty && !seenItemUuids.add(itemUuid)) {
+        linkErrors.add('duplicate_id');
+      }
+      if (movementUuid.isNotEmpty && !seenMovementUuids.add(movementUuid)) {
+        linkErrors.add('duplicate_movement_id');
+      }
+      if (batchUuid.isNotEmpty && !seenBatchUuids.add(batchUuid)) {
+        linkErrors.add('duplicate_batch_id');
+      }
+      if (linkErrors.isNotEmpty) {
+        throw StateError(
+          'invalid_sale_item_local_validation: item_uuid=$itemUuid, '
+          'invalid_fields=${linkErrors.join(',')}. Receipt ကို မပို့သေးပါ',
+        );
       }
 
       // b.qty is the batch's current quantity, not the quantity immediately
@@ -684,8 +708,8 @@ class AndroidOutboxSyncService {
       // validation will now report the exact invalid field if it is still bad.
       final retryableInvalidSales = await db.query(
         'sync_outbox',
-        columns: ['id', 'last_error'],
-        where: "entity_type = ? AND status = ? AND last_error LIKE ?",
+        columns: ['id', 'last_error', 'attempts'],
+        where: "entity_type = ? AND status = ? AND attempts < 5 AND last_error LIKE ?",
         whereArgs: ['sales', 'failed', '%invalid_sale_item%'],
       );
       for (final failedSale in retryableInvalidSales) {
@@ -706,8 +730,8 @@ class AndroidOutboxSyncService {
       // same UUID can safely retrieve the accepted result without double stock.
       final retryableAdjustmentTimeouts = await db.query(
         'sync_outbox',
-        columns: ['id', 'last_error'],
-        where: "entity_type = ? AND status = ? AND "
+        columns: ['id', 'last_error', 'attempts'],
+        where: "entity_type = ? AND status = ? AND attempts < 5 AND " 
             "(last_error LIKE ? OR last_error LIKE ?)",
         whereArgs: [
           'stock_adjustments', 'failed',
