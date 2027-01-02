@@ -374,6 +374,81 @@ class AndroidOutboxSyncService {
     });
   }
 
+  /// Prevents later stock operations from being replayed against a Cloud
+  /// snapshot that is missing an earlier local operation for the same product.
+  /// Operation UUIDs and payloads are never changed by this gate.
+  Future<bool> _hasEarlierUnresolvedStockOperation(
+    dynamic db, String entityType, String entityUuid, int outboxId,
+  ) async {
+    final productRows = switch (entityType) {
+      'sales' => await db.rawQuery('''
+        SELECT DISTINCT product_id FROM sale_items
+        WHERE sale_id = (SELECT id FROM sales WHERE cloud_uuid = ? LIMIT 1)
+      ''', [entityUuid]),
+      'purchase_headers' => await db.rawQuery('''
+        SELECT DISTINCT product_id FROM purchase_items
+        WHERE purchase_id = (SELECT id FROM purchase_headers WHERE cloud_uuid = ? LIMIT 1)
+      ''', [entityUuid]),
+      'stock_adjustments' => await db.query(
+        'stock_adjustments', columns: ['product_id'],
+        where: 'cloud_uuid = ?', whereArgs: [entityUuid], limit: 1),
+      _ => <Map<String, Object?>>[],
+    };
+    final productIds = productRows
+        .map((row) => (row['product_id'] as num?)?.toInt())
+        .whereType<int>().toSet();
+    if (productIds.isEmpty) return false;
+
+    final placeholders = List.filled(productIds.length, '?').join(',');
+    final ids = productIds.toList();
+    final rows = await db.rawQuery('''
+      SELECT 1
+      FROM sync_outbox pending
+      WHERE pending.id < ?
+        AND pending.status IN ('pending', 'failed', 'conflict', 'in_progress')
+        AND (
+          (pending.entity_type = 'sales' AND EXISTS (
+            SELECT 1 FROM sales s JOIN sale_items si ON si.sale_id = s.id
+            WHERE s.cloud_uuid = pending.entity_uuid
+              AND si.product_id IN ($placeholders)
+          ))
+          OR
+          (pending.entity_type = 'purchase_headers' AND EXISTS (
+            SELECT 1 FROM purchase_headers ph
+            JOIN purchase_items pi ON pi.purchase_id = ph.id
+            WHERE ph.cloud_uuid = pending.entity_uuid
+              AND pi.product_id IN ($placeholders)
+          ))
+          OR
+          (pending.entity_type = 'stock_adjustments' AND EXISTS (
+            SELECT 1 FROM stock_adjustments a
+            WHERE a.cloud_uuid = pending.entity_uuid
+              AND a.product_id IN ($placeholders)
+          ))
+        )
+      LIMIT 1
+    ''', [outboxId, ...ids, ...ids, ...ids]);
+    return rows.isNotEmpty;
+  }
+
+  /// A purchase creates its batch through record_pharmacy_purchase. Its
+  /// metadata outbox row is deliberately queued earlier, so it must wait for
+  /// that purchase operation instead of being sent as if the batch existed.
+  Future<bool> _hasUnresolvedPurchaseForBatch(dynamic db, int batchId) async {
+    final rows = await db.rawQuery('''
+      SELECT 1
+      FROM purchase_items pi
+      JOIN purchase_headers ph ON ph.id = pi.purchase_id
+      JOIN sync_outbox pending
+        ON pending.entity_type = 'purchase_headers'
+       AND pending.entity_uuid = ph.cloud_uuid
+      WHERE pi.batch_id = ?
+        AND pending.status IN ('pending', 'failed', 'conflict', 'in_progress')
+      LIMIT 1
+    ''', [batchId]);
+    return rows.isNotEmpty;
+  }
+
   Future<void> _recordOutboxConflict(
     dynamic db,
     Map<String, Object?> entry,
@@ -597,6 +672,11 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'stock_adjustments') {
+          if (await _hasEarlierUnresolvedStockOperation(
+              db, table, entry['entity_uuid'].toString(), outboxId)) {
+            deferred++;
+            continue;
+          }
           await db.update('sync_outbox', {'status': 'in_progress'},
               where: 'id = ?', whereArgs: [outboxId]);
           try {
@@ -633,6 +713,11 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'sales' || table == 'purchase_headers') {
+          if (await _hasEarlierUnresolvedStockOperation(
+              db, table, entry['entity_uuid'].toString(), outboxId)) {
+            deferred++;
+            continue;
+          }
           await db.update('sync_outbox', {'status': 'in_progress'},
               where: 'id = ?', whereArgs: [outboxId]);
           try {
@@ -662,6 +747,16 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'batches') {
+          final batchRows = await db.query('batches',
+              columns: ['id'], where: 'cloud_uuid = ?',
+              whereArgs: [entry['entity_uuid']], limit: 1);
+          final localBatchId = batchRows.isEmpty
+              ? null : (batchRows.first['id'] as num?)?.toInt();
+          if (localBatchId != null &&
+              await _hasUnresolvedPurchaseForBatch(db, localBatchId)) {
+            deferred++;
+            continue;
+          }
           // Batch outbox entries are price-change events, not initial stock
           // snapshots. Do not dispatch them until the atomic catalogue seed
           // has established every Cloud batch and its baseline quantity.
