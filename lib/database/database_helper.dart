@@ -839,7 +839,48 @@ class DatabaseHelper {
         if (legacy.isNotEmpty &&
             !legacyUsed.contains((legacy.first['id'] as num).toInt())) {
           batchId = (legacy.first['id'] as num).toInt();
-          await txn.update('batches', batchValues, where: 'id=?', whereArgs: [batchId]);
+          final previousQty =
+              (legacy.first['qty'] as num?)?.toDouble() ?? 0;
+          final importedQty = (batchValues['qty'] as double?) ?? 0;
+          final quantityDifference = importedQty - previousQty;
+
+          // Re-importing a legacy batch can change its quantity. Record that
+          // change as an audited stock adjustment so later offline replay can
+          // reconstruct the exact event-time quantity from movement history.
+          if (quantityDifference != 0) {
+            final totalRows = await txn.rawQuery(
+              "SELECT COALESCE(SUM(qty), 0) AS total FROM batches WHERE product_id = ? AND deleted_at IS NULL",
+              [productId],
+            );
+            final systemQtyBefore =
+                (totalRows.first['total'] as num?)?.toDouble() ?? 0;
+            final adjustmentNow = DateTime.now().toUtc().toIso8601String();
+            final adjustmentId = await txn.insert('stock_adjustments', {
+              'product_id': productId,
+              'system_qty': systemQtyBefore,
+              'counted_qty': systemQtyBefore + quantityDifference,
+              'difference': quantityDifference,
+              'reason': 'Excel Import မှ Batch လက်ကျန် ပြင်ဆင်မှု ($sourceKey)',
+              'created_at': adjustmentNow,
+            });
+            final movementId = await txn.insert('stock_movements', {
+              'product_id': productId,
+              'batch_id': batchId,
+              'kind': quantityDifference > 0
+                  ? 'stock_adjustment_in'
+                  : 'stock_adjustment_out',
+              'qty': quantityDifference.abs(),
+              'created_at': adjustmentNow,
+              'adjustment_id': adjustmentId,
+            });
+            await txn.update('batches', batchValues,
+                where: 'id=?', whereArgs: [batchId]);
+            await _queueSyncRow(txn, 'stock_movements', movementId);
+            await _queueSyncRow(txn, 'stock_adjustments', adjustmentId);
+          } else {
+            await txn.update('batches', batchValues,
+                where: 'id=?', whereArgs: [batchId]);
+          }
           legacyUsed.add(batchId);
         } else {
           batchId = await txn.insert('batches', batchValues);
