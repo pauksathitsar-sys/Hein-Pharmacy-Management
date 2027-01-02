@@ -400,7 +400,13 @@ class AndroidOutboxSyncService {
             ? adjustmentTimeQty - qty
             : adjustmentTimeQty + qty;
         if (expectedQty < 0) {
-          throw StateError('Cloud Batch မူလအရေအတွက် မမှန်ပါ');
+          throw StateError(
+            'Cloud Batch မူလအရေအတွက် မမှန်ပါ'
+            ' [adjustment=$adjustmentUuid, batch=$batchUuid, kind=$kind, '
+            'movement_id=$movementLocalId, event_time_qty=$adjustmentTimeQty, '
+            'adjustment_qty=$qty, calculated_original_qty=$expectedQty]. '
+            'Movement History ကို စစ်ဆေးရန်လိုသည်။',
+          );
         }
       } else if (kind == 'stock_adjustment_out') {
         throw StateError('လျော့ချမည့် Cloud Batch မတွေ့ပါ');
@@ -658,6 +664,55 @@ class AndroidOutboxSyncService {
         } on FormatException {
           // Unknown or malformed conflict payloads must remain untouched.
         }
+      }
+
+      // Recheck a legacy sale rejected by the RPC's pre-commit item validator.
+      // invalid_sale_item is raised before any sale/stock rows are written, so
+      // replaying the same operation UUID is safe. Current client-side
+      // validation will now report the exact invalid field if it is still bad.
+      final retryableInvalidSales = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error'],
+        where: "entity_type = ? AND status = ? AND last_error LIKE ?",
+        whereArgs: ['sales', 'failed', '%invalid_sale_item%'],
+      );
+      for (final failedSale in retryableInvalidSales) {
+        await db.update(
+          'sync_outbox',
+          {
+            'status': 'pending',
+            'attempts': 0,
+            'last_error': 'Rechecking invalid_sale_item with current local validation',
+          },
+          where: "id = ? AND status = 'failed'",
+          whereArgs: [failedSale['id']],
+        );
+      }
+
+      // A 504 may have happened after the RPC committed but before the client
+      // received its response. The server checks operation_id first, so the
+      // same UUID can safely retrieve the accepted result without double stock.
+      final retryableAdjustmentTimeouts = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error'],
+        where: "entity_type = ? AND status = ? AND "
+            "(last_error LIKE ? OR last_error LIKE ?)",
+        whereArgs: [
+          'stock_adjustments', 'failed',
+          '%upstream request timeout%', '%Gateway Timeout%',
+        ],
+      );
+      for (final failedAdjustment in retryableAdjustmentTimeouts) {
+        await db.update(
+          'sync_outbox',
+          {
+            'status': 'pending',
+            'attempts': 0,
+            'last_error': 'Retrying same idempotent stock-adjustment operation after 504',
+          },
+          where: "id = ? AND status = 'failed'",
+          whereArgs: [failedAdjustment['id']],
+        );
       }
 
       // Process the complete eligible queue in bounded pages. Advancing by
