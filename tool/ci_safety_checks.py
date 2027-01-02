@@ -100,6 +100,27 @@ class SaleMovementMatchingTests(unittest.TestCase):
         self.assertEqual(self.mapping_for_sale(1, 7), [])
 
 
+class ExcelImportBatchQuantityAuditGuards(unittest.TestCase):
+    def test_legacy_batch_quantity_changes_create_audited_stock_adjustments(self):
+        source = DATABASE_SOURCE.read_text(encoding="utf-8")
+        method = source.split("Future<int> importCatalogue", 1)[1].split(
+            "Future<int> addProduct", 1
+        )[0]
+        for fragment in [
+            "final quantityDifference = importedQty - previousQty;",
+            "'system_qty': systemQtyBefore",
+            "'counted_qty': systemQtyBefore + quantityDifference",
+            "'difference': quantityDifference",
+            "'adjustment_id': adjustmentId",
+            "'stock_adjustment_in'",
+            "'stock_adjustment_out'",
+            "_queueSyncRow(txn, 'stock_movements', movementId)",
+            "_queueSyncRow(txn, 'stock_adjustments', adjustmentId)",
+        ]:
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, method)
+
+
 class StockAdjustmentEventTimeQuantityTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
