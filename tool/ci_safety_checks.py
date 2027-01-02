@@ -100,6 +100,62 @@ class SaleMovementMatchingTests(unittest.TestCase):
         self.assertEqual(self.mapping_for_sale(1, 7), [])
 
 
+class StockAdjustmentEventTimeQuantityTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.executescript("""
+            CREATE TABLE batches (
+                id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL,
+                qty REAL NOT NULL, deleted_at TEXT
+            );
+            CREATE TABLE stock_movements (
+                id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL,
+                kind TEXT NOT NULL, qty REAL NOT NULL
+            );
+        """)
+        self.db.executemany("INSERT INTO batches VALUES (?, ?, ?, ?)", [
+            (1, 7, 85.0, None), (2, 7, 20.0, None), (3, 8, 999.0, None),
+        ])
+        self.db.executemany("INSERT INTO stock_movements VALUES (?, ?, ?, ?)", [
+            (11, 7, "stock_adjustment_out", 10.0),
+            (12, 7, "sale_out", 5.0),
+            (13, 7, "purchase_in", 20.0),
+            (14, 7, "stock_adjustment_in", 3.0),
+            (15, 8, "sale_out", 100.0),
+        ])
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_product_system_qty_is_rewound_to_before_adjustment(self):
+        row = self.db.execute("""
+            SELECT
+              COALESCE((
+                SELECT SUM(b.qty) FROM batches b
+                WHERE b.product_id = ? AND b.deleted_at IS NULL
+              ), 0) + COALESCE(SUM(CASE sm.kind
+                WHEN 'sale_out' THEN sm.qty
+                WHEN 'stock_adjustment_out' THEN sm.qty
+                WHEN 'purchase_in' THEN -sm.qty
+                WHEN 'stock_adjustment_in' THEN -sm.qty
+                ELSE 0
+              END), 0) AS adjustment_system_qty
+            FROM stock_movements sm
+            WHERE sm.product_id = ? AND sm.id >= ?
+        """, (7, 7, 11)).fetchone()
+        self.assertEqual(row[0], 100.0)
+
+    def test_sync_source_uses_reconstructed_product_quantity(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        method = source.split("Future<Map<String, dynamic>> _syncStockAdjustment", 1)[1].split(
+            "Future<void> _markTransactionRowsSynced", 1
+        )[0]
+        self.assertIn("var systemQty = (adjustment['system_qty'] as num?)?.toDouble();", method)
+        self.assertIn("WHERE sm.product_id = ? AND sm.id >= ?", method)
+        self.assertIn("'system_qty': systemQty", method)
+        self.assertIn("if (movementRows.isNotEmpty)", method)
+
+
 class StockAdjustmentLockContentionGuards(unittest.TestCase):
     def test_cloud_lock_contention_is_retryable_not_a_conflict(self):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
