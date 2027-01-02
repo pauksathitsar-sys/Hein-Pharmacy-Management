@@ -618,6 +618,19 @@ class OfflineDependencyReplayGuards(unittest.TestCase):
         # Dependency gates defer without rewriting payloads or issuing a new UUID.
         self.assertIn("deferred++;", source)
 
+    def test_stock_adjustment_reconstructs_event_time_batch_quantity(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        adjustment = source.split(
+            "Future<Map<String, dynamic>> _syncStockAdjustment", 1
+        )[1].split("Future<void> _markTransactionRowsSynced", 1)[0]
+        self.assertIn("sm.id > ?", adjustment)
+        self.assertIn("AS adjustment_time_qty", adjustment)
+        self.assertIn("final adjustmentTimeQty =", adjustment)
+        self.assertIn("'new_qty': adjustmentTimeQty", adjustment)
+        self.assertIn("? adjustmentTimeQty - qty", adjustment)
+        self.assertIn(": adjustmentTimeQty + qty", adjustment)
+        self.assertIn("unsupported_count", adjustment)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
