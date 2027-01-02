@@ -305,7 +305,9 @@ class SourceSafetyGuards(unittest.TestCase):
         for fragment in required:
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, source)
-        self.assertIn("throw StateError('Sale Item နှင့် Stock Movement", source)
+        self.assertIn("invalid_sale_item_local_validation: item_uuid=$itemUuid", source)
+        self.assertIn("duplicate_movement_id", source)
+        self.assertIn("duplicate_batch_id", source)
 
 
     def test_purchase_sync_keeps_stable_operation_id_and_item_validation(self):
