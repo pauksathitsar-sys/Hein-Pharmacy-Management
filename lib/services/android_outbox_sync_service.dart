@@ -131,6 +131,17 @@ class AndroidOutboxSyncService {
         throw StateError('Sale အချိန် Stock Snapshot ကို movement history မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
       }
       final saleRemainingQty = snapshotRows.first['remaining_qty'];
+      final unitPrice = (row['unit_price'] as num?)?.toDouble();
+      final unitCost = (row['unit_cost'] as num?)?.toDouble();
+      final remainingQty = (saleRemainingQty as num?)?.toDouble();
+      final itemQuantity = (row['qty'] as num?)?.toDouble();
+      if (unitPrice == null || unitCost == null || remainingQty == null ||
+          itemQuantity == null || !unitPrice.isFinite || !unitCost.isFinite ||
+          !remainingQty.isFinite || !itemQuantity.isFinite ||
+          unitPrice < 0 || unitCost < 0 || remainingQty < 0 ||
+          itemQuantity <= 0) {
+        throw StateError('Sale Item ဈေးနှုန်း/အရေအတွက် မမှန်ပါ။ Receipt ကို မပို့သေးပါ');
+      }
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
         'movement_created_at': _toUtcIso8601(movement?['created_at']),
