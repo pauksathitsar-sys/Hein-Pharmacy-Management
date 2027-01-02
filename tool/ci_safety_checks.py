@@ -117,6 +117,14 @@ class StockAdjustmentLockContentionGuards(unittest.TestCase):
 
 
 class StockAdjustmentConflictResolutionGuards(unittest.TestCase):
+    def test_batch_not_found_conflicts_are_retried_without_deleting_history(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("decoded['reason'] == 'batch_not_found_or_deleted'", source)
+        self.assertIn("result['reason'] == 'batch_not_found_or_deleted'", source)
+        self.assertIn("'status': 'pending', 'last_error': null", source)
+        self.assertIn("'resolved_at': DateTime.now().toUtc().toIso8601String()", source)
+        self.assertIn("where: 'operation_uuid = ? AND resolved_at IS NULL'", source)
+
     def test_recovered_adjustment_conflicts_resolve_only_after_verified_local_match(self):
         source = (ROOT / "lib/services/android_cloud_pull_service.dart").read_text(encoding="utf-8")
         pull = source.split("Future<Map<String, dynamic>> pullStockAdjustments", 1)[1].split(
