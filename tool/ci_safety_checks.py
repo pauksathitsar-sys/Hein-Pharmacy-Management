@@ -618,6 +618,27 @@ class OfflineDependencyReplayGuards(unittest.TestCase):
         # Dependency gates defer without rewriting payloads or issuing a new UUID.
         self.assertIn("deferred++;", source)
 
+    def test_sale_payload_rejects_invalid_numeric_item_values_before_rpc(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        sale = source.split(
+            "Future<Map<String, dynamic>> _syncSale", 1
+        )[1].split("Future<Map<String, dynamic>> _syncPurchase", 1)[0]
+        for fragment in (
+            "final unitPrice =",
+            "final unitCost =",
+            "final remainingQty =",
+            "!unitPrice.isFinite",
+            "!unitCost.isFinite",
+            "!remainingQty.isFinite",
+            "unitPrice < 0",
+            "unitCost < 0",
+            "remainingQty < 0",
+            "itemQuantity <= 0",
+            "Receipt ကို မပို့သေးပါ",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, sale)
+
     def test_stock_adjustment_reconstructs_event_time_batch_quantity(self):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
         adjustment = source.split(
