@@ -751,6 +751,8 @@ class FailedOutboxRecoveryGuards(unittest.TestCase):
         self.assertIn("calculated_original_qty=$expectedQty", source)
         self.assertIn("event_time_qty=$adjustmentTimeQty", source)
         self.assertIn("adjustment_qty=$qty", source)
+        self.assertIn("invalid_sale_item_local_validation", source)
+        self.assertIn("invalid_fields=", source)
 
 
 if __name__ == "__main__":
