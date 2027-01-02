@@ -841,7 +841,7 @@ class DatabaseHelper {
           batchId = (legacy.first['id'] as num).toInt();
           final previousQty =
               (legacy.first['qty'] as num?)?.toDouble() ?? 0;
-          final importedQty = (batchValues['qty'] as double?) ?? 0;
+          final importedQty = (batchValues['qty'] as num?)?.toDouble() ?? 0;
           final quantityDifference = importedQty - previousQty;
 
           // Re-importing a legacy batch can change its quantity. Record that
