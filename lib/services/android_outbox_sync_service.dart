@@ -107,8 +107,7 @@ class AndroidOutboxSyncService {
         linkErrors.add('movement_id');
       }
       if (movementQty == null || itemQty == null ||
-          (movementQty != null && itemQty != null &&
-           (movementQty - itemQty).abs() > 0.0005)) {
+          (movementQty - itemQty).abs() > 0.0005) {
         linkErrors.add('movement_qty_link');
       }
       if (itemUuid.isNotEmpty && !seenItemUuids.add(itemUuid)) {
