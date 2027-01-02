@@ -945,6 +945,23 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         "SELECT CASE WHEN attempts >= 5 THEN '5 နှင့်အထက်' ELSE CAST(attempts AS TEXT) END AS attempt_group, COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') GROUP BY attempt_group ORDER BY attempt_group");
       final outboxErrors = await db.rawQuery(
         "SELECT COUNT(*) AS total FROM sync_outbox WHERE status IN ('pending','failed','in_progress') AND last_error IS NOT NULL AND TRIM(last_error) <> ''");
+      // Stable, payload-free operation ledger for support diagnostics. Never
+      // include sale/purchase payloads, credentials, or customer information.
+      final outboxDiagnosticRows = await db.rawQuery("""
+        SELECT id, operation_uuid, entity_type, entity_uuid, operation,
+          status, attempts, last_error, created_at
+        FROM sync_outbox
+        WHERE status IN ('pending','failed','conflict','in_progress')
+        ORDER BY id ASC
+        LIMIT 100
+      """);
+      final conflictDiagnosticRows = await db.rawQuery("""
+        SELECT id, operation_uuid, entity_type, entity_uuid, reason,
+          server_payload, created_at, resolved_at
+        FROM sync_conflicts
+        ORDER BY created_at DESC, id DESC
+        LIMIT 100
+      """);
       // Include the actual dispatcher/RPC exception, but never queued transaction payloads.
       final outboxErrorDetails = await db.rawQuery("""
         SELECT entity_type, status, attempts, last_error, created_at
@@ -1011,6 +1028,41 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                 }
                 return '  ${e['entity_type']} / ${e['status']} / ကြိုးစားမှု ${e['attempts']} ကြိမ်\n'
                     '  Error: $detail';
+              })),
+        '--- မပြီးသေးသော Operation တစ်ခုချင်းစီ (Payload မပါ၊ အများဆုံး ၁၀၀) ---',
+        ...(outboxDiagnosticRows.isEmpty
+            ? ['မပြီးသေးသော Operation မရှိပါ။']
+            : outboxDiagnosticRows.map((e) {
+                var detail = (e['last_error'] ?? '').toString().trim();
+                detail = detail.replaceAll(
+                  RegExp(r'bearer\\s+[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
+                  'Bearer [REDACTED]',
+                );
+                if (detail.length > 1600) {
+                  detail = '${detail.substring(0, 1600)}… [ဖြတ်တောက်ထားသည်]';
+                }
+                return '  Queue ID=${e['id']} | Operation UUID=${e['operation_uuid']}\\n'
+                    '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']} | Action=${e['operation']}\\n'
+                    '  Status=${e['status']} | Attempts=${e['attempts']} | Created=${e['created_at']}\\n'
+                    '  Last Error=${detail.isEmpty ? '(မရှိ)' : detail}';
+              })),
+        '--- Conflict မှတ်တမ်းတစ်ခုချင်းစီ (Payload မပါ၊ Server Response ပါ၊ အများဆုံး ၁၀၀) ---',
+        ...(conflictDiagnosticRows.isEmpty
+            ? ['Conflict မှတ်တမ်း မရှိပါ။']
+            : conflictDiagnosticRows.map((e) {
+                var server = (e['server_payload'] ?? '').toString().trim();
+                if (server.length > 2000) {
+                  server = '${server.substring(0, 2000)}… [ဖြတ်တောက်ထားသည်]';
+                }
+                var reason = (e['reason'] ?? '').toString().trim();
+                if (reason.length > 1600) {
+                  reason = '${reason.substring(0, 1600)}… [ဖြတ်တောက်ထားသည်]';
+                }
+                return '  Conflict ID=${e['id']} | Operation UUID=${e['operation_uuid']}\\n'
+                    '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']}\\n'
+                    '  Created=${e['created_at']} | Resolved=${e['resolved_at'] ?? 'မဖြေရှင်းရသေး'}\\n'
+                    '  Reason=${reason.isEmpty ? '(မရှိ)' : reason}\\n'
+                    '  Cloud Response=${server.isEmpty ? '(မရှိ)' : server}';
               })),
         'ကြိုးစားမှု ၅ ကြိမ်နှင့်အထက်ရှိ Queue: $stuckAtLimit',
         'Status အလိုက်:',
@@ -1199,7 +1251,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               icon: runningDiagnostics
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.fact_check),
-              label: Text(runningDiagnostics ? 'စစ်ဆေးနေသည်...' : 'စမ်းသပ်မှုအားလုံး စစ်ဆေးရန်'),
+              label: Text(runningDiagnostics ? 'စစ်ဆေးနေသည်...' : 'အသေးစိတ် Sync / Conflict Report ထုတ်ရန်'),
             ),
             if (diagnosticsReport.isNotEmpty) ...[
               const Divider(),
@@ -1208,7 +1260,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
               OutlinedButton.icon(
                 onPressed: () => Clipboard.setData(ClipboardData(text: diagnosticsReport)),
                 icon: const Icon(Icons.copy),
-                label: const Text('ရလဒ်အားလုံး ကူးယူရန်'),
+                label: const Text('Sync / Conflict Report အပြည့်အစုံ ကူးယူရန်'),
               ),
             ],
           ],
