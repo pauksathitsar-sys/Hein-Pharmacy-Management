@@ -202,8 +202,8 @@ class SupplierBatchManagementGuards(unittest.TestCase):
         )[0]
         self.assertIn(".from('batches')", method)
         self.assertIn("final existsInCloud = cloudBatch != null;", method)
-        self.assertIn("localQty - qty", method)
-        self.assertIn("localQty + qty", method)
+        self.assertIn("adjustmentTimeQty - qty", method)
+        self.assertIn("adjustmentTimeQty + qty", method)
 
     def test_standalone_stock_adjustment_menu_entry_is_removed(self):
         source = (ROOT / "lib/main.dart").read_text(encoding="utf-8")
