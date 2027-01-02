@@ -64,6 +64,9 @@ class AndroidOutboxSyncService {
     final movementIndexes = <int, int>{};
     final items = <Map<String, dynamic>>[];
     final related = <Map<String, String>>[];
+    final seenItemUuids = <String>{};
+    final seenMovementUuids = <String>{};
+    final seenBatchUuids = <String>{};
     for (final row in rows) {
       final productUuid = (row['product_uuid'] ?? '').toString();
       final batchUuid = (row['batch_uuid'] ?? '').toString();
@@ -96,11 +99,31 @@ class AndroidOutboxSyncService {
       final movementLocalId = (movement?['id'] as num?)?.toInt();
       final movementQty = (movement?['qty'] as num?)?.toDouble();
       final itemQty = (row['qty'] as num?)?.toDouble();
-      if (productUuid.isEmpty || batchUuid.isEmpty || itemUuid.isEmpty ||
-          movementUuid.isEmpty || movementLocalId == null ||
-          movementQty == null || itemQty == null ||
+      final linkErrors = <String>[];
+      if (productUuid.isEmpty) linkErrors.add('product_id');
+      if (batchUuid.isEmpty) linkErrors.add('batch_id');
+      if (itemUuid.isEmpty) linkErrors.add('id');
+      if (movementUuid.isEmpty || movementLocalId == null) {
+        linkErrors.add('movement_id');
+      }
+      if (movementQty == null || itemQty == null ||
           (movementQty - itemQty).abs() > 0.0005) {
-        throw StateError('Sale Item နှင့် Stock Movement ကို မှန်ကန်စွာ မချိတ်ဆက်နိုင်ပါ။ Sync ကို ရပ်ထားပါ');
+        linkErrors.add('movement_qty_link');
+      }
+      if (itemUuid.isNotEmpty && !seenItemUuids.add(itemUuid)) {
+        linkErrors.add('duplicate_id');
+      }
+      if (movementUuid.isNotEmpty && !seenMovementUuids.add(movementUuid)) {
+        linkErrors.add('duplicate_movement_id');
+      }
+      if (batchUuid.isNotEmpty && !seenBatchUuids.add(batchUuid)) {
+        linkErrors.add('duplicate_batch_id');
+      }
+      if (linkErrors.isNotEmpty) {
+        throw StateError(
+          'invalid_sale_item_local_validation: item_uuid=$itemUuid, '
+          'invalid_fields=${linkErrors.join(',')}. Receipt ကို မပို့သေးပါ',
+        );
       }
 
       // b.qty is the batch's current quantity, not the quantity immediately
@@ -131,6 +154,29 @@ class AndroidOutboxSyncService {
         throw StateError('Sale အချိန် Stock Snapshot ကို movement history မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
       }
       final saleRemainingQty = snapshotRows.first['remaining_qty'];
+      final unitPrice = (row['unit_price'] as num?)?.toDouble();
+      final unitCost = (row['unit_cost'] as num?)?.toDouble();
+      final remainingQty = (saleRemainingQty as num?)?.toDouble();
+      final itemQuantity = (row['qty'] as num?)?.toDouble();
+      final invalidFields = <String>[];
+      if (unitPrice == null || !unitPrice.isFinite || unitPrice < 0) {
+        invalidFields.add('unit_price');
+      }
+      if (unitCost == null || !unitCost.isFinite || unitCost < 0) {
+        invalidFields.add('unit_cost');
+      }
+      if (remainingQty == null || !remainingQty.isFinite || remainingQty < 0) {
+        invalidFields.add('remaining_qty');
+      }
+      if (itemQuantity == null || !itemQuantity.isFinite || itemQuantity <= 0) {
+        invalidFields.add('qty');
+      }
+      if (invalidFields.isNotEmpty) {
+        throw StateError(
+          'invalid_sale_item_local_validation: item_uuid=$itemUuid, '
+          'invalid_fields=${invalidFields.join(',')}. Receipt ကို မပို့သေးပါ',
+        );
+      }
       items.add({
         'id': itemUuid, 'movement_id': movementUuid,
         'movement_created_at': _toUtcIso8601(movement?['created_at']),
@@ -271,8 +317,47 @@ class AndroidOutboxSyncService {
         whereArgs: [adjustment['id'], adjustment['product_id'],
           'stock_adjustment_in', 'stock_adjustment_out'],
         orderBy: 'id ASC');
-    if (movementRows.isEmpty) {
-      throw StateError('Adjustment နှင့်သက်ဆိုင်သော Stock Movement မတွေ့ပါ');
+    // The stored system_qty is the correct event-time value, but later
+    // sales, purchases, and adjustments may have changed today's batch totals.
+    // Rewind every product movement from this adjustment onward to recover
+    // the product-wide quantity immediately before this adjustment.
+    var systemQty = (adjustment['system_qty'] as num?)?.toDouble();
+    if (systemQty == null || !systemQty.isFinite || systemQty < 0) {
+      throw StateError('Adjustment မူလ System Qty မမှန်ပါ');
+    }
+    if (movementRows.isNotEmpty) {
+      final firstMovementId = (movementRows.first['id'] as num?)?.toInt();
+      if (firstMovementId == null) {
+        throw StateError('Adjustment Movement ID မမှန်ပါ');
+      }
+      final productSnapshotRows = await db.rawQuery('''
+        SELECT
+          COALESCE((
+            SELECT SUM(b.qty) FROM batches b
+            WHERE b.product_id = ? AND b.deleted_at IS NULL
+          ), 0) + COALESCE(SUM(CASE sm.kind
+            WHEN 'sale_out' THEN sm.qty
+            WHEN 'stock_adjustment_out' THEN sm.qty
+            WHEN 'purchase_in' THEN -sm.qty
+            WHEN 'stock_adjustment_in' THEN -sm.qty
+            ELSE 0
+          END), 0) AS adjustment_system_qty,
+          COALESCE(SUM(CASE WHEN sm.kind NOT IN (
+            'sale_out', 'stock_adjustment_out',
+            'purchase_in', 'stock_adjustment_in'
+          ) THEN 1 ELSE 0 END), 0) AS unsupported_count
+        FROM stock_movements sm
+        WHERE sm.product_id = ? AND sm.id >= ?
+      ''', [adjustment['product_id'], adjustment['product_id'], firstMovementId]);
+      if (productSnapshotRows.isEmpty ||
+          ((productSnapshotRows.first['unsupported_count'] as num?)?.toInt() ?? 0) > 0 ||
+          productSnapshotRows.first['adjustment_system_qty'] == null) {
+        throw StateError('Adjustment အချိန် Product လက်ကျန်ကို Movement History မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
+      }
+      systemQty = (productSnapshotRows.first['adjustment_system_qty'] as num).toDouble();
+      if (!systemQty.isFinite || systemQty < 0) {
+        throw StateError('Adjustment အချိန် Product System Qty မမှန်ပါ');
+      }
     }
     final batchChanges = <String, Map<String, dynamic>>{};
     final movements = <Map<String, dynamic>>[];
@@ -292,9 +377,47 @@ class AndroidOutboxSyncService {
       final kind = (movement['kind'] ?? '').toString();
       final qty = (movement['qty'] as num?)?.toDouble();
       final localQty = (batch['qty'] as num?)?.toDouble();
-      if (qty == null || qty <= 0 || localQty == null || localQty < 0) {
+      final movementLocalId = (movement['id'] as num?)?.toInt();
+      if (qty == null || qty <= 0 || localQty == null || localQty < 0 ||
+          movementLocalId == null) {
         throw StateError('Adjustment Movement Qty မမှန်ပါ');
       }
+
+      // The batch row contains today's quantity, which may include sales,
+      // purchases, or later stock adjustments performed after this event.
+      // Rewind later movements to reconstruct the quantity immediately after
+      // this adjustment; never send a future stock snapshot with an older
+      // adjustment operation.
+      final snapshotRows = await db.rawQuery('''
+        SELECT
+          b.qty + COALESCE(SUM(CASE sm.kind
+            WHEN 'sale_out' THEN sm.qty
+            WHEN 'stock_adjustment_out' THEN sm.qty
+            WHEN 'purchase_in' THEN -sm.qty
+            WHEN 'stock_adjustment_in' THEN -sm.qty
+            ELSE 0
+          END), 0) AS adjustment_time_qty,
+          COALESCE(SUM(CASE WHEN sm.kind NOT IN (
+            'sale_out', 'stock_adjustment_out',
+            'purchase_in', 'stock_adjustment_in'
+          ) THEN 1 ELSE 0 END), 0) AS unsupported_count
+        FROM batches b
+        LEFT JOIN stock_movements sm
+          ON sm.batch_id = b.id AND sm.id > ?
+        WHERE b.id = ?
+        GROUP BY b.id, b.qty
+      ''', [movementLocalId, batchId]);
+      if (snapshotRows.isEmpty ||
+          ((snapshotRows.first['unsupported_count'] as num?)?.toInt() ?? 0) > 0 ||
+          snapshotRows.first['adjustment_time_qty'] == null) {
+        throw StateError('Adjustment အချိန် Batch လက်ကျန်ကို Movement History မှ ပြန်တွက်မရပါ။ Sync ကို ရပ်ထားပါ');
+      }
+      final adjustmentTimeQty =
+          (snapshotRows.first['adjustment_time_qty'] as num).toDouble();
+      if (!adjustmentTimeQty.isFinite || adjustmentTimeQty < 0) {
+        throw StateError('Adjustment အချိန် Batch လက်ကျန် မမှန်ပါ');
+      }
+
       // An inbound adjustment can either create a genuinely new batch
       // (the original stock-count flow) or increase an existing batch
       // (supplier batch editing). Ask Cloud which case applies so the RPC
@@ -309,10 +432,16 @@ class AndroidOutboxSyncService {
       double? expectedQty;
       if (existsInCloud) {
         expectedQty = kind == 'stock_adjustment_in'
-            ? localQty - qty
-            : localQty + qty;
+            ? adjustmentTimeQty - qty
+            : adjustmentTimeQty + qty;
         if (expectedQty < 0) {
-          throw StateError('Cloud Batch မူလအရေအတွက် မမှန်ပါ');
+          throw StateError(
+            'Cloud Batch မူလအရေအတွက် မမှန်ပါ'
+            ' [adjustment=$adjustmentUuid, batch=$batchUuid, kind=$kind, '
+            'movement_id=$movementLocalId, event_time_qty=$adjustmentTimeQty, '
+            'adjustment_qty=$qty, calculated_original_qty=$expectedQty]. '
+            'Movement History ကို စစ်ဆေးရန်လိုသည်။',
+          );
         }
       } else if (kind == 'stock_adjustment_out') {
         throw StateError('လျော့ချမည့် Cloud Batch မတွေ့ပါ');
@@ -320,7 +449,7 @@ class AndroidOutboxSyncService {
 
       batchChanges.putIfAbsent(batchUuid, () => {
         'id': batchUuid,
-        'new_qty': localQty,
+        'new_qty': adjustmentTimeQty,
         'expected_qty': expectedQty,
         'buying_cost': batch['buying_cost'] ?? 0,
         'selling_price': batch['selling_price'] ?? 0,
@@ -342,7 +471,7 @@ class AndroidOutboxSyncService {
       'p_device_id': deviceId,
       'p_adjustment': {
         'id': adjustmentUuid, 'product_id': productUuid,
-        'system_qty': adjustment['system_qty'],
+        'system_qty': systemQty,
         'counted_qty': adjustment['counted_qty'],
         'difference': adjustment['difference'],
         'reason': adjustment['reason'],
@@ -374,6 +503,81 @@ class AndroidOutboxSyncService {
     });
   }
 
+  /// Prevents later stock operations from being replayed against a Cloud
+  /// snapshot that is missing an earlier local operation for the same product.
+  /// Operation UUIDs and payloads are never changed by this gate.
+  Future<bool> _hasEarlierUnresolvedStockOperation(
+    dynamic db, String entityType, String entityUuid, int outboxId,
+  ) async {
+    final productRows = switch (entityType) {
+      'sales' => await db.rawQuery('''
+        SELECT DISTINCT product_id FROM sale_items
+        WHERE sale_id = (SELECT id FROM sales WHERE cloud_uuid = ? LIMIT 1)
+      ''', [entityUuid]),
+      'purchase_headers' => await db.rawQuery('''
+        SELECT DISTINCT product_id FROM purchase_items
+        WHERE purchase_id = (SELECT id FROM purchase_headers WHERE cloud_uuid = ? LIMIT 1)
+      ''', [entityUuid]),
+      'stock_adjustments' => await db.query(
+        'stock_adjustments', columns: ['product_id'],
+        where: 'cloud_uuid = ?', whereArgs: [entityUuid], limit: 1),
+      _ => <Map<String, Object?>>[],
+    };
+    final productIds = productRows
+        .map((row) => (row['product_id'] as num?)?.toInt())
+        .whereType<int>().toSet();
+    if (productIds.isEmpty) return false;
+
+    final placeholders = List.filled(productIds.length, '?').join(',');
+    final ids = productIds.toList();
+    final rows = await db.rawQuery('''
+      SELECT 1
+      FROM sync_outbox pending
+      WHERE pending.id < ?
+        AND pending.status IN ('pending', 'failed', 'conflict', 'in_progress')
+        AND (
+          (pending.entity_type = 'sales' AND EXISTS (
+            SELECT 1 FROM sales s JOIN sale_items si ON si.sale_id = s.id
+            WHERE s.cloud_uuid = pending.entity_uuid
+              AND si.product_id IN ($placeholders)
+          ))
+          OR
+          (pending.entity_type = 'purchase_headers' AND EXISTS (
+            SELECT 1 FROM purchase_headers ph
+            JOIN purchase_items pi ON pi.purchase_id = ph.id
+            WHERE ph.cloud_uuid = pending.entity_uuid
+              AND pi.product_id IN ($placeholders)
+          ))
+          OR
+          (pending.entity_type = 'stock_adjustments' AND EXISTS (
+            SELECT 1 FROM stock_adjustments a
+            WHERE a.cloud_uuid = pending.entity_uuid
+              AND a.product_id IN ($placeholders)
+          ))
+        )
+      LIMIT 1
+    ''', [outboxId, ...ids, ...ids, ...ids]);
+    return rows.isNotEmpty;
+  }
+
+  /// A purchase creates its batch through record_pharmacy_purchase. Its
+  /// metadata outbox row is deliberately queued earlier, so it must wait for
+  /// that purchase operation instead of being sent as if the batch existed.
+  Future<bool> _hasUnresolvedPurchaseForBatch(dynamic db, int batchId) async {
+    final rows = await db.rawQuery('''
+      SELECT 1
+      FROM purchase_items pi
+      JOIN purchase_headers ph ON ph.id = pi.purchase_id
+      JOIN sync_outbox pending
+        ON pending.entity_type = 'purchase_headers'
+       AND pending.entity_uuid = ph.cloud_uuid
+      WHERE pi.batch_id = ?
+        AND pending.status IN ('pending', 'failed', 'conflict', 'in_progress')
+      LIMIT 1
+    ''', [batchId]);
+    return rows.isNotEmpty;
+  }
+
   Future<void> _recordOutboxConflict(
     dynamic db,
     Map<String, Object?> entry,
@@ -401,6 +605,7 @@ class AndroidOutboxSyncService {
     var sent = 0;
     var failed = 0;
     var deferred = 0;
+    var busy = 0;
     try {
       final client = Supabase.instance.client;
       final user = client.auth.currentUser;
@@ -466,6 +671,83 @@ class AndroidOutboxSyncService {
         } on FormatException {
           // Unknown or malformed conflict payloads must remain untouched.
         }
+      }
+
+      // Batch metadata can be queued before the purchase/adjustment RPC
+      // creates that batch in Cloud. Retry only this known ordering conflict;
+      // keep the local conflict-history row for audit and resolve it only
+      // after the same metadata operation is accepted.
+      final retryableBatches = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error'],
+        where: "entity_type = ? AND status = ?",
+        whereArgs: ['batches', 'conflict'],
+      );
+      for (final conflict in retryableBatches) {
+        final rawError = (conflict['last_error'] ?? '').toString();
+        try {
+          final decoded = jsonDecode(rawError);
+          if (decoded is Map &&
+              decoded['reason'] == 'batch_not_found_or_deleted') {
+            await db.update(
+              'sync_outbox',
+              {'status': 'pending', 'last_error': null},
+              where: "id = ? AND status = 'conflict'",
+              whereArgs: [conflict['id']],
+            );
+          }
+        } on FormatException {
+          // Unknown or malformed conflict payloads must remain untouched.
+        }
+      }
+
+      // Recheck a legacy sale rejected by the RPC's pre-commit item validator.
+      // invalid_sale_item is raised before any sale/stock rows are written, so
+      // replaying the same operation UUID is safe. Current client-side
+      // validation will now report the exact invalid field if it is still bad.
+      final retryableInvalidSales = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error', 'attempts'],
+        where: "entity_type = ? AND status = ? AND attempts < 5 AND last_error LIKE ?",
+        whereArgs: ['sales', 'failed', '%invalid_sale_item%'],
+      );
+      for (final failedSale in retryableInvalidSales) {
+        await db.update(
+          'sync_outbox',
+          {
+            'status': 'pending',
+            'attempts': 4,
+            'last_error': 'Rechecking invalid_sale_item with current local validation',
+          },
+          where: "id = ? AND status = 'failed'",
+          whereArgs: [failedSale['id']],
+        );
+      }
+
+      // A 504 may have happened after the RPC committed but before the client
+      // received its response. The server checks operation_id first, so the
+      // same UUID can safely retrieve the accepted result without double stock.
+      final retryableAdjustmentTimeouts = await db.query(
+        'sync_outbox',
+        columns: ['id', 'last_error', 'attempts'],
+        where: "entity_type = ? AND status = ? AND attempts < 5 AND " 
+            "(last_error LIKE ? OR last_error LIKE ?)",
+        whereArgs: [
+          'stock_adjustments', 'failed',
+          '%upstream request timeout%', '%Gateway Timeout%',
+        ],
+      );
+      for (final failedAdjustment in retryableAdjustmentTimeouts) {
+        await db.update(
+          'sync_outbox',
+          {
+            'status': 'pending',
+            'attempts': 4,
+            'last_error': 'Retrying same idempotent stock-adjustment operation after 504',
+          },
+          where: "id = ? AND status = 'failed'",
+          whereArgs: [failedAdjustment['id']],
+        );
       }
 
       // Process the complete eligible queue in bounded pages. Advancing by
@@ -568,6 +850,11 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'stock_adjustments') {
+          if (await _hasEarlierUnresolvedStockOperation(
+              db, table, entry['entity_uuid'].toString(), outboxId)) {
+            deferred++;
+            continue;
+          }
           await db.update('sync_outbox', {'status': 'in_progress'},
               where: 'id = ?', whereArgs: [outboxId]);
           try {
@@ -578,6 +865,14 @@ class AndroidOutboxSyncService {
             );
             if (result['status'] == 'accepted') {
               sent++;
+            } else if (result['status'] == 'busy') {
+              // Another device is currently processing this same operation.
+              // Leave it retryable; lock contention is not a data conflict.
+              busy++;
+              await db.update('sync_outbox', {
+                'status': 'pending',
+                'last_error': null,
+              }, where: 'id = ?', whereArgs: [outboxId]);
             } else {
               failed++;
               await db.update('sync_outbox', {
@@ -596,6 +891,11 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'sales' || table == 'purchase_headers') {
+          if (await _hasEarlierUnresolvedStockOperation(
+              db, table, entry['entity_uuid'].toString(), outboxId)) {
+            deferred++;
+            continue;
+          }
           await db.update('sync_outbox', {'status': 'in_progress'},
               where: 'id = ?', whereArgs: [outboxId]);
           try {
@@ -625,6 +925,16 @@ class AndroidOutboxSyncService {
           continue;
         }
         if (table == 'batches') {
+          final batchRows = await db.query('batches',
+              columns: ['id'], where: 'cloud_uuid = ?',
+              whereArgs: [entry['entity_uuid']], limit: 1);
+          final localBatchId = batchRows.isEmpty
+              ? null : (batchRows.first['id'] as num?)?.toInt();
+          if (localBatchId != null &&
+              await _hasUnresolvedPurchaseForBatch(db, localBatchId)) {
+            deferred++;
+            continue;
+          }
           // Batch outbox entries are price-change events, not initial stock
           // snapshots. Do not dispatch them until the atomic catalogue seed
           // has established every Cloud batch and its baseline quantity.
@@ -673,21 +983,32 @@ class AndroidOutboxSyncService {
             });
             final result = Map<String, dynamic>.from(response as Map);
             if (result['status'] != 'accepted') {
-              failed++;
-              await db.transaction((txn) async {
-                await txn.update('sync_outbox', {
-                  'status': 'conflict', 'last_error': jsonEncode(result),
+              if (result['reason'] == 'batch_not_found_or_deleted') {
+                // A purchase/stock-adjustment operation later in this same
+                // queue may create the batch. Defer this metadata update
+                // instead of turning a temporary ordering condition into a
+                // permanent conflict.
+                deferred++;
+                await db.update('sync_outbox', {
+                  'status': 'pending', 'last_error': null,
                 }, where: 'id = ?', whereArgs: [outboxId]);
-                await txn.insert('sync_conflicts', {
-                  'operation_uuid': entry['operation_uuid'],
-                  'entity_type': 'batches',
-                  'entity_uuid': cloudId,
-                  'local_payload': entry['payload'],
-                  'server_payload': jsonEncode(result),
-                  'reason': (result['reason'] ?? 'Batch selling price conflict').toString(),
-                  'created_at': DateTime.now().toUtc().toIso8601String(),
-                }, conflictAlgorithm: ConflictAlgorithm.ignore);
-              });
+              } else {
+                failed++;
+                await db.transaction((txn) async {
+                  await txn.update('sync_outbox', {
+                    'status': 'conflict', 'last_error': jsonEncode(result),
+                  }, where: 'id = ?', whereArgs: [outboxId]);
+                  await txn.insert('sync_conflicts', {
+                    'operation_uuid': entry['operation_uuid'],
+                    'entity_type': 'batches',
+                    'entity_uuid': cloudId,
+                    'local_payload': entry['payload'],
+                    'server_payload': jsonEncode(result),
+                    'reason': (result['reason'] ?? 'Batch selling price conflict').toString(),
+                    'created_at': DateTime.now().toUtc().toIso8601String(),
+                  }, conflictAlgorithm: ConflictAlgorithm.ignore);
+                });
+              }
             } else {
               await db.transaction((txn) async {
                 await txn.update('sync_outbox', {
@@ -695,6 +1016,10 @@ class AndroidOutboxSyncService {
                 }, where: 'id = ?', whereArgs: [outboxId]);
                 await txn.update('batches', {'sync_status': 'synced'},
                     where: 'cloud_uuid = ?', whereArgs: [cloudId]);
+                await txn.update('sync_conflicts', {
+                  'resolved_at': DateTime.now().toUtc().toIso8601String(),
+                }, where: 'operation_uuid = ? AND resolved_at IS NULL',
+                    whereArgs: [entry['operation_uuid']]);
               });
               sent++;
             }
@@ -854,10 +1179,11 @@ class AndroidOutboxSyncService {
       }
 
       return {
-        'status': 'completed',
+        'status': busy > 0 ? 'completed_with_issues' : 'completed',
         'sent': sent,
         'failed': failed,
         'deferred': deferred,
+        'busy': busy,
         'checked': checked,
       };
     } finally {

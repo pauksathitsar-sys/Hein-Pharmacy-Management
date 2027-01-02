@@ -40,7 +40,8 @@ class CloudSyncCoordinator {
         }
         return {
           'status': pull['status'] == 'completed_with_issues' ||
-                  (push['failed'] as num? ?? 0) > 0
+                  (push['failed'] as num? ?? 0) > 0 ||
+                  (push['busy'] as num? ?? 0) > 0
               ? 'completed_with_issues'
               : 'completed',
           'push': push,
@@ -67,7 +68,8 @@ class CloudSyncCoordinator {
         return {
           'status': after['status'] == 'completed_with_issues' ||
                   before['status'] == 'completed_with_issues' ||
-                  (push['failed'] as num? ?? 0) > 0
+                  (push['failed'] as num? ?? 0) > 0 ||
+                  (push['busy'] as num? ?? 0) > 0
               ? 'completed_with_issues'
               : 'completed',
           'before': before,
