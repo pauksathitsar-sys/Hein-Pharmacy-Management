@@ -770,7 +770,12 @@ class FailedOutboxRecoveryGuards(unittest.TestCase):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
         self.assertIn("retryableInvalidSales", source)
         self.assertIn("retryableAdjustmentTimeouts", source)
+        self.assertIn("status = ? AND attempts < 5 AND last_error LIKE ?", source)
+        self.assertIn("status = ? AND attempts < 5 AND ", source)
         self.assertIn("'attempts': 4", source)
+        # The re-arm query only selects rows below the cap. The retry increments
+        # attempts to 5; subsequent syncs cannot reset the same failed row.
+        self.assertIn("'attempts': (entry['attempts'] as num? ?? 0).toInt() + 1", source)
 
 
 if __name__ == "__main__":
