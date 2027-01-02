@@ -754,6 +754,24 @@ class FailedOutboxRecoveryGuards(unittest.TestCase):
         self.assertIn("invalid_sale_item_local_validation", source)
         self.assertIn("invalid_fields=", source)
 
+    def test_diagnostic_report_includes_adjustment_event_time_and_batch_arithmetic(self):
+        source = (ROOT / "lib/screens/cloud_sync_status_screen.dart").read_text(encoding="utf-8")
+        for fragment in (
+            "adjustmentDiagnosticRows",
+            "Stored System Qty=",
+            "event_time_qty=",
+            "calculated_original_qty=",
+            "Movement Details:",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, source)
+
+    def test_legacy_failed_recovery_is_limited_to_one_retry(self):
+        source = SYNC_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("retryableInvalidSales", source)
+        self.assertIn("retryableAdjustmentTimeouts", source)
+        self.assertIn("'attempts': 4", source)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
