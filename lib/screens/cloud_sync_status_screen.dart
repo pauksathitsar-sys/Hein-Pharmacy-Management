@@ -962,6 +962,59 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
         ORDER BY created_at DESC, id DESC
         LIMIT 100
       """);
+      // Include stock-adjustment arithmetic without exposing transaction payloads.
+      // These values let support verify event-time and pre-adjustment quantities.
+      final adjustmentDiagnosticRows = await db.rawQuery("""
+        SELECT o.id AS queue_id, o.operation_uuid, o.entity_uuid, o.status,
+          o.attempts, a.system_qty, a.counted_qty, a.difference, a.created_at,
+          p.name AS product_name,
+          COALESCE((
+            SELECT group_concat(
+              'batch_uuid=' || COALESCE(b.cloud_uuid, '') ||
+              ';kind=' || sm.kind ||
+              ';movement_qty=' || sm.qty ||
+              ';current_qty=' || b.qty ||
+              ';event_time_qty=' || (
+                b.qty + COALESCE((
+                  SELECT SUM(CASE later.kind
+                    WHEN 'sale_out' THEN later.qty
+                    WHEN 'stock_adjustment_out' THEN later.qty
+                    WHEN 'purchase_in' THEN -later.qty
+                    WHEN 'stock_adjustment_in' THEN -later.qty
+                    ELSE 0 END)
+                  FROM stock_movements later
+                  WHERE later.batch_id = b.id AND later.id > sm.id
+                ), 0)
+              ) ||
+              ';calculated_original_qty=' || (
+                b.qty + COALESCE((
+                  SELECT SUM(CASE later.kind
+                    WHEN 'sale_out' THEN later.qty
+                    WHEN 'stock_adjustment_out' THEN later.qty
+                    WHEN 'purchase_in' THEN -later.qty
+                    WHEN 'stock_adjustment_in' THEN -later.qty
+                    ELSE 0 END)
+                  FROM stock_movements later
+                  WHERE later.batch_id = b.id AND later.id > sm.id
+                ), 0) -
+                CASE sm.kind
+                  WHEN 'stock_adjustment_in' THEN sm.qty
+                  WHEN 'stock_adjustment_out' THEN -sm.qty
+                  ELSE 0 END
+              )
+            , ' || ') 
+            FROM stock_movements sm
+            JOIN batches b ON b.id = sm.batch_id
+            WHERE sm.adjustment_id = a.id AND sm.product_id = a.product_id
+          ), '(movement မရှိ)') AS movement_details
+        FROM sync_outbox o
+        LEFT JOIN stock_adjustments a ON a.cloud_uuid = o.entity_uuid
+        LEFT JOIN products p ON p.id = a.product_id
+        WHERE o.entity_type = 'stock_adjustments'
+          AND o.status IN ('pending','failed','conflict','in_progress')
+        ORDER BY o.id ASC
+        LIMIT 100
+      """);
       // Include the actual dispatcher/RPC exception, but never queued transaction payloads.
       final outboxErrorDetails = await db.rawQuery("""
         SELECT entity_type, status, attempts, last_error, created_at
@@ -1045,6 +1098,19 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                     '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']} | Action=${e['operation']}\n'
                     '  Status=${e['status']} | Attempts=${e['attempts']} | Created=${e['created_at']}\n'
                     '  Last Error=${detail.isEmpty ? '(မရှိ)' : detail}';
+              })),
+        '--- Stock Adjustment Qty တွက်ချက်မှု (Payload မပါ၊ အများဆုံး ၁၀၀) ---',
+        ...(adjustmentDiagnosticRows.isEmpty
+            ? ['မပြီးသေးသော Stock Adjustment မရှိပါ။']
+            : adjustmentDiagnosticRows.map((e) {
+                var movements = (e['movement_details'] ?? '').toString();
+                if (movements.length > 3000) {
+                  movements = '${movements.substring(0, 3000)}… [ဖြတ်တောက်ထားသည်]';
+                }
+                return '  Queue ID=${e['queue_id']} | Operation UUID=${e['operation_uuid']} | Entity UUID=${e['entity_uuid']}\n'
+                    '  Status=${e['status']} | Attempts=${e['attempts']} | Product=${e['product_name'] ?? '(မတွေ့)'}\n'
+                    '  Stored System Qty=${e['system_qty']} | Counted Qty=${e['counted_qty']} | Difference=${e['difference']} | Created=${e['created_at']}\n'
+                    '  Movement Details: $movements';
               })),
         '--- Conflict မှတ်တမ်းတစ်ခုချင်းစီ (Payload မပါ၊ Server Response ပါ၊ အများဆုံး ၁၀၀) ---',
         ...(conflictDiagnosticRows.isEmpty
