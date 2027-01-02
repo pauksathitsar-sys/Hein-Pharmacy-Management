@@ -1035,15 +1035,15 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
             : outboxDiagnosticRows.map((e) {
                 var detail = (e['last_error'] ?? '').toString().trim();
                 detail = detail.replaceAll(
-                  RegExp(r'bearer\\s+[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
+                  RegExp(r'bearer\s+[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
                   'Bearer [REDACTED]',
                 );
                 if (detail.length > 1600) {
                   detail = '${detail.substring(0, 1600)}… [ဖြတ်တောက်ထားသည်]';
                 }
-                return '  Queue ID=${e['id']} | Operation UUID=${e['operation_uuid']}\\n'
-                    '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']} | Action=${e['operation']}\\n'
-                    '  Status=${e['status']} | Attempts=${e['attempts']} | Created=${e['created_at']}\\n'
+                return '  Queue ID=${e['id']} | Operation UUID=${e['operation_uuid']}\n'
+                    '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']} | Action=${e['operation']}\n'
+                    '  Status=${e['status']} | Attempts=${e['attempts']} | Created=${e['created_at']}\n'
                     '  Last Error=${detail.isEmpty ? '(မရှိ)' : detail}';
               })),
         '--- Conflict မှတ်တမ်းတစ်ခုချင်းစီ (Payload မပါ၊ Server Response ပါ၊ အများဆုံး ၁၀၀) ---',
@@ -1058,10 +1058,10 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                 if (reason.length > 1600) {
                   reason = '${reason.substring(0, 1600)}… [ဖြတ်တောက်ထားသည်]';
                 }
-                return '  Conflict ID=${e['id']} | Operation UUID=${e['operation_uuid']}\\n'
-                    '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']}\\n'
-                    '  Created=${e['created_at']} | Resolved=${e['resolved_at'] ?? 'မဖြေရှင်းရသေး'}\\n'
-                    '  Reason=${reason.isEmpty ? '(မရှိ)' : reason}\\n'
+                return '  Conflict ID=${e['id']} | Operation UUID=${e['operation_uuid']}\n'
+                    '  Type=${e['entity_type']} | Entity UUID=${e['entity_uuid']}\n'
+                    '  Created=${e['created_at']} | Resolved=${e['resolved_at'] ?? 'မဖြေရှင်းရသေး'}\n'
+                    '  Reason=${reason.isEmpty ? '(မရှိ)' : reason}\n'
                     '  Cloud Response=${server.isEmpty ? '(မရှိ)' : server}';
               })),
         'ကြိုးစားမှု ၅ ကြိမ်နှင့်အထက်ရှိ Queue: $stuckAtLimit',
@@ -1116,7 +1116,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
       );
     } catch (e) {
       if (mounted) setState(() => diagnosticsReport =
-          'စစ်ဆေးမှု မပြီးဆုံးပါ။\\nအမှား: $e');
+          'စစ်ဆေးမှု မပြီးဆုံးပါ။\nအမှား: $e');
     } finally {
       if (mounted) setState(() => runningDiagnostics = false);
     }
@@ -1563,7 +1563,7 @@ class _CloudSyncStatusScreenState extends State<CloudSyncStatusScreen> {
                     maxLines: 2, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
                     '${row['reason'] ?? 'အကြောင်းရင်း မဖော်ပြထားပါ'}'
-                    '${row['resolved_at'] == null ? '' : '\\nဖြေရှင်းချိန်: ${row['resolved_at']}'}',
+                    '${row['resolved_at'] == null ? '' : '\nဖြေရှင်းချိန်: ${row['resolved_at']}'}',
                     maxLines: 3, overflow: TextOverflow.ellipsis),
                   trailing: const Icon(Icons.open_in_new),
                   onTap: () => _showConflictDetails(row),
