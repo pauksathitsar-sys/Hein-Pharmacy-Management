@@ -735,7 +735,7 @@ class FailedOutboxRecoveryGuards(unittest.TestCase):
         source = SYNC_SOURCE.read_text(encoding="utf-8")
         self.assertIn("retryableInvalidSales", source)
         self.assertIn("%invalid_sale_item%", source)
-        self.assertIn("'attempts': 0", source)
+        self.assertIn("'attempts': 4", source)
         self.assertIn("Rechecking invalid_sale_item with current local validation", source)
 
     def test_504_stock_adjustment_retry_preserves_idempotent_operation(self):
